@@ -56,9 +56,9 @@ pub fn list_workspace_entries(root_path: String) -> Result<Vec<WorkspaceEntryDto
         let name = entry.file_name().to_string_lossy().to_string();
 
         let kind = if metadata.is_dir() {
-            // 以 `.` 开头的目录一律不展示：`.md-writer-history`（文档历史）、`.images`
-            // （粘贴图片）都是应用自己的内部目录，不该出现在用户的文件树里。
-            if name.starts_with('.') {
+            // `.md-writer-history`（文档历史）是应用内部目录，不展示；
+            // `.images`（粘贴图片）保留在文件树里，方便查看有哪些图片。
+            if name.starts_with('.') && name != ".images" {
                 continue;
             }
             WorkspaceEntryKind::Directory
@@ -397,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn list_workspace_entries_skips_hidden_directories() {
+    fn list_workspace_entries_hides_history_but_keeps_images() {
         let dir = test_dir();
         fs::create_dir_all(dir.join(".md-writer-history")).unwrap();
         fs::create_dir_all(dir.join(".images")).unwrap();
@@ -407,8 +407,14 @@ mod tests {
 
         let entries = list_workspace_entries(dir.to_string_lossy().to_string()).unwrap();
 
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].name, "notes.md");
+        // `.md-writer-history` 不出现；`.images` 目录出现（文件树懒加载，
+        // 里面的图片在展开子目录时再列）
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec![".images", "notes.md"]);
+        // 展开 `.images` 子目录：里面的图片正常出现
+        let images = list_workspace_entries(dir.join(".images").to_string_lossy().to_string()).unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].name, "cover.png");
         let _ = fs::remove_dir_all(dir);
     }
 
