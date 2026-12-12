@@ -16,6 +16,7 @@ import {
   CustomTableHeader,
   CustomTableCell,
 } from './extensions/table';
+import { TableCellCaretFix } from './extensions/table-cell-caret';
 import {
   DefinitionList,
   DefinitionTerm,
@@ -125,6 +126,7 @@ export function createEditorExtensions(options: EditorExtensionOptions) {
     CustomTableRow,
     CustomTableHeader,
     CustomTableCell,
+    TableCellCaretFix,
     DefinitionList,
     DefinitionTerm,
     DefinitionDescription,
