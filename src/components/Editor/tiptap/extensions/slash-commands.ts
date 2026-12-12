@@ -208,6 +208,7 @@ export const SlashCommands = Extension.create<SlashCommandsOptions>({
       suggestion: {
         char: '/',
         startOfLine: false,
+        allowedPrefixes: [' ', '\n'],
         items: ({ query }: { query: string }) => {
           const q = query.toLowerCase();
           return slashCommandItems.filter(
