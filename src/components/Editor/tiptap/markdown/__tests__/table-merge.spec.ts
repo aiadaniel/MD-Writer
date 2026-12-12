@@ -85,8 +85,10 @@ describe('表格单元格合并 round-trip', () => {
     const reparsed = parseMarkdown(schema, out).firstChild!;
     expect(rowCells(reparsed, 0)[0].attrs.colspan).toBe(2);
     expect(rowCells(reparsed, 1)[0].attrs.rowspan).toBe(2);
-    expect(rowCells(reparsed, 1).length).toBe(1); // E 被合并删除
-    expect(rowCells(reparsed, 2)[0].textContent).toBe('G');
+    expect(rowCells(reparsed, 1).length).toBe(2); // D(rs2) + E（E 不在合并区域，保留）
+    expect(rowCells(reparsed, 1)[0].attrs.rowspan).toBe(2);
+    expect(rowCells(reparsed, 1)[1].textContent).toBe('E');
+    expect(rowCells(reparsed, 2)[0].textContent).toBe('G'); // F 被合并删除
   });
 
   it('普通表格不输出合并注释', () => {
@@ -113,7 +115,7 @@ describe('表格单元格合并 round-trip', () => {
       '| A+B | C |\n| --- | --- |\n| D   | E |\n';
     const doc = parseMarkdown(schema, md);
     const table = doc.firstChild!;
-    expect(rowCells(table, 0)[0].attrs.colwidth).toEqual([120]);
+    expect(rowCells(table, 0)[0].attrs.colwidth).toEqual([120, 80]);
     expect(rowCells(table, 0)[0].attrs.colspan).toBe(2);
     const out = serializeMarkdown(doc);
     expect(out).toContain('md-writer-cols: 120,80');

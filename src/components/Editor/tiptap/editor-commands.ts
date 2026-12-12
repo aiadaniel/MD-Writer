@@ -342,33 +342,55 @@ function splitMergedCell(editor: TiptapEditor): boolean {
   }
   if (startRow < 0) return false;
 
-  // 覆盖格类型：起始格所在行（表头行）用 th，其余用 td
-  const emptyCellType =
-    cellNode.type.name === 'tableHeader' && startRow === 0
-      ? state.schema.nodes.tableHeader
-      : state.schema.nodes.tableCell;
-  const emptyCell = () =>
-    emptyCellType.create(null, [state.schema.nodes.paragraph.create()]);
+  // 覆盖格类型：GFM 表头行（第 0 行）用 th，其余用 td
+  const makeCell = (text: string, row: number) => {
+    const type =
+      row === 0 ? state.schema.nodes.tableHeader : state.schema.nodes.tableCell;
+    return type.create(null, [
+      text ? state.schema.nodes.paragraph.create(null, [state.schema.text(text)]) : state.schema.nodes.paragraph.create(),
+    ]);
+  };
+  // 合并时各格文本以空格拼接，拆分时按同分隔符还原（单空格文本可无损往返）
+  const parts = cellNode.textContent.split(' ');
+  let partIdx = 1;
 
-  // 重建整张表：区域内起始列插入空覆盖格，起始格属性归 1
+  // 重建整张表：区域内起始列插入覆盖格，起始格属性归 1、文本取回第一段
   const newRows: PMNode[] = [];
   for (let r = 0; r < tableNode.childCount; r += 1) {
     const rowNode = tableNode.child(r);
     const newCells: PMNode[] = [];
     let col = 0;
+    let inserted = false;
     const inRegion = r >= startRow && r < startRow + rowspan;
     for (let c = 0; c < rowNode.childCount; c += 1) {
       const cell = rowNode.child(c);
-      if (inRegion && col === startCol && cell === cellNode) {
-        newCells.push(
-          cell.type.create({ ...cell.attrs, colspan: 1, rowspan: 1 }),
-        );
-        for (let k = 1; k < colspan; k += 1) newCells.push(emptyCell());
+      if (inRegion && col === startCol && !inserted) {
+        inserted = true;
+        if (cell === cellNode) {
+          // 起始格：属性归 1，文本取回第一段
+          newCells.push(
+            cell.type.create(
+              { ...cell.attrs, colspan: 1, rowspan: 1 },
+              parts[0]
+                ? [state.schema.nodes.paragraph.create(null, [state.schema.text(parts[0])])]
+                : [state.schema.nodes.paragraph.create()],
+            ),
+          );
+          for (let k = 1; k < colspan; k += 1) newCells.push(makeCell(parts[partIdx++] ?? '', r));
+          col += colspan;
+        } else {
+          for (let k = 0; k < colspan; k += 1) newCells.push(makeCell(parts[partIdx++] ?? '', r));
+          newCells.push(cell);
+          col += cell.attrs.colspan ?? 1;
+        }
       } else {
-        if (inRegion && col === startCol) newCells.push(emptyCell());
         newCells.push(cell);
+        col += cell.attrs.colspan ?? 1;
       }
-      col += cell.attrs.colspan ?? 1;
+    }
+    // 整行都被覆盖（物理无单元格）：补插入覆盖格
+    if (inRegion && !inserted) {
+      for (let k = 0; k < colspan; k += 1) newCells.push(makeCell(parts[partIdx++] ?? '', r));
     }
     newRows.push(rowNode.type.create(rowNode.attrs, newCells));
   }

@@ -27,8 +27,6 @@ import type { MarkdownSyntaxPlugin, Preprocessor } from './index';
 
 export const MERGE_PLACEHOLDER = 'md-writer-merge';
 const MERGE_RE = /^[ \t]*<!--\s*md-writer-merge:\s*([0-9,\s;]+?)\s*-->[ \t]*$/i;
-/** GFM 表格行：`| a | b |`（首尾竖线）。 */
-const TABLE_ROW_RE = /^\s*\|.*\|\s*$/;
 
 /** 一个合并区域：[row, col, colspan, rowspan] */
 export type MergeRegion = [number, number, number, number];
@@ -96,13 +94,15 @@ export function nextTableRow(state: MarkdownParseState): void {
 }
 
 /**
- * 当前单元格的合并属性（起始格）。返回 null 表示无合并。
- * 覆盖格已由 preprocessor 从表格行中删除，不会到达这里。
+ * 当前单元格的合并属性。返回 null 表示无合并（普通格）。
+ * 起始格返回 { colspan, rowspan, covered: false }；覆盖格返回
+ * { colspan: 1, rowspan: 1, covered: true }——解析时不建节点（行变短）。
  * 调用前 col 已指向当前格；调用后 col +1。
  */
 export function nextCellMerge(state: MarkdownParseState): {
   colspan: number;
   rowspan: number;
+  covered: boolean;
 } | null {
   const store = data(state);
   const r = store.row;
@@ -113,7 +113,13 @@ export function nextCellMerge(state: MarkdownParseState): {
   // 起始格：区域左上角
   for (const [rr, cc, colspan, rowspan] of regions) {
     if (rr === r && cc === c) {
-      return { colspan, rowspan };
+      return { colspan, rowspan, covered: false };
+    }
+  }
+  // 覆盖格：落在某区域内但非起始格
+  for (const [rr, cc, colspan, rowspan] of regions) {
+    if (r >= rr && r < rr + rowspan && c >= cc && c < cc + colspan) {
+      return { colspan: 1, rowspan: 1, covered: true };
     }
   }
   return null;
@@ -149,4 +155,20 @@ export function tableMergeComment(
 export const tableMergeMarkdownPlugin: MarkdownSyntaxPlugin = {
   name: 'tableMerge',
   preprocessor: tableMergePreprocessor,
+  /**
+   * 覆盖格 token 拦截：th_open/td_open 处理器检测到覆盖格后设置
+   * skipCoveredCell 标志，此拦截器跳过覆盖格内的 inline 内容 token，
+   * 并在 th_close/td_close 处复位标志（处理器本身也做了同样的跳过，
+   * 拦截器兜住 inline，避免文本被加进 row 节点）。
+   */
+  tokenInterceptor: (schema) => {
+    if (!schema.nodes.tableCell) return null;
+    return (state, token) => {
+      if (!state.pluginData.skipCoveredCell) return false;
+      if (token.type === 'th_close' || token.type === 'td_close') {
+        state.pluginData.skipCoveredCell = false;
+      }
+      return true;
+    };
+  },
 };

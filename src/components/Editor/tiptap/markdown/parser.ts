@@ -255,40 +255,88 @@ function getTokenHandlers(schema: Schema): Record<string, TokenHandler> {
     state.openNode(schema.nodes.tableRow);
   };
   handlers.tr_close = (state) => {
-    state.closeNode();
+    // 空行（rowspan 覆盖整行时）不能走 closeNode/createAndFill——它会自动补
+    // 一个占位单元格；直接用 create 保留空行（与官方 mergeCells 的行变短一致）
+    const item = state.stack.pop()!;
+    state.top.content.push(item.type.create(item.attrs, item.content));
   };
 
-  const cellWidthAttrs = (state: MarkdownParseState, token: Token): Record<string, unknown> => {
-    const width = nextCellWidth(state);
-    return width ? { ...cellAlignAttrs(token), colwidth: width } : cellAlignAttrs(token);
-  };
-
-  const cellMergeAttrs = (state: MarkdownParseState): Record<string, unknown> => {
-    const merge = nextCellMerge(state);
-    if (!merge) return {};
-    return { colspan: merge.colspan, rowspan: merge.rowspan };
+  /**
+   * 覆盖格（合并区域内非起始格）不建节点：markdown 正文保持标准矩形网格，
+   * ProseMirror 文档按官方 mergeCells 语义变短（行变短，渲染由 rowspan 跨行）。
+   * 覆盖格内的 inline token 由 tableMerge 插件的 tokenInterceptor 统一跳过。
+   */
+  const recordCoveredWidth = (state: MarkdownParseState, width: number[] | null) => {
+    if (!width || !width.length) return;
+    const row = state.top;
+    const lastIdx = row.content.length - 1;
+    const last = row.content[lastIdx];
+    if (
+      last &&
+      (last.type.name === 'tableHeader' || last.type.name === 'tableCell') &&
+      (last.attrs.colspan ?? 1) > 1
+    ) {
+      // 合并跨列：覆盖格的列宽记到起始格（colwidth 数组按跨列展开，
+      // 序列化时按网格列还原，保证往返保真）。节点不可变，重建替换。
+      const cw = Array.isArray(last.attrs.colwidth) ? [...last.attrs.colwidth] : [];
+      cw.push(width[0]);
+      row.content[lastIdx] = last.type.create(
+        { ...last.attrs, colwidth: cw },
+        last.content,
+      );
+    }
   };
 
   handlers.th_open = (state, token) => {
+    const width = nextCellWidth(state); // 覆盖格也要消费宽度游标，保持对齐
+    const merge = nextCellMerge(state);
+    if (merge?.covered) {
+      recordCoveredWidth(state, width);
+      state.pluginData.skipCoveredCell = true;
+      return;
+    }
     state.openNode(
       schema.nodes.tableHeader,
-      { ...cellWidthAttrs(state, token), ...cellMergeAttrs(state) },
+      {
+        ...cellAlignAttrs(token),
+        ...(width ? { colwidth: width } : {}),
+        ...(merge ? { colspan: merge.colspan, rowspan: merge.rowspan } : {}),
+      },
     );
     state.openNode(schema.nodes.paragraph);
   };
   handlers.th_close = (state) => {
+    if (state.pluginData.skipCoveredCell) {
+      state.pluginData.skipCoveredCell = false;
+      return;
+    }
     state.closeNode(); // paragraph
     state.closeNode(); // tableHeader
   };
 
   handlers.td_open = (state, token) => {
+    const width = nextCellWidth(state);
+    const merge = nextCellMerge(state);
+    if (merge?.covered) {
+      recordCoveredWidth(state, width);
+      state.pluginData.skipCoveredCell = true;
+      return;
+    }
     state.openNode(
       schema.nodes.tableCell,
-      { ...cellWidthAttrs(state, token), ...cellMergeAttrs(state) },
+      {
+        ...cellAlignAttrs(token),
+        ...(width ? { colwidth: width } : {}),
+        ...(merge ? { colspan: merge.colspan, rowspan: merge.rowspan } : {}),
+      },
     );
     state.openNode(schema.nodes.paragraph);
   };
   handlers.td_close = (state) => {
+    if (state.pluginData.skipCoveredCell) {
+      state.pluginData.skipCoveredCell = false;
+      return;
+    }
     state.closeNode(); // paragraph
     state.closeNode(); // tableCell
   };

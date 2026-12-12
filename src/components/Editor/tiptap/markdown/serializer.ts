@@ -351,12 +351,6 @@ const nodeSerializers: Record<string, NodeSerializer> = {
     node.forEach((row) => rows.push(row));
     if (rows.length === 0) return;
 
-    // 列宽占位注释：只在存在 colwidth 时写出，保证往返保真
-    const firstRowCells: Array<{ colwidth?: unknown }> = [];
-    rows[0].forEach((cell) => firstRowCells.push({ colwidth: cell.attrs.colwidth }));
-    const widthComment = tableWidthComment([firstRowCells]);
-    if (widthComment) state.writeLine(widthComment.trimEnd());
-
     // 合并后文档中覆盖格已被删除（行变短），序列化时按 rowspan/colspan
     // 展开为标准 GFM 矩形网格：覆盖槽位输出空单元格，合并信息由前置
     // 注释记录。其它编辑器看到的是普通矩形表格。
@@ -365,27 +359,55 @@ const nodeSerializers: Record<string, NodeSerializer> = {
     let width = 0;
     rows[0].forEach((cell) => { width += colspanOf(cell); });
 
-    interface Slot { cell: PMNode | null; covered: boolean }
+    interface Slot {
+      cell: PMNode | null;
+      covered: boolean;
+      from: number;
+      /** 覆盖槽位：跨行覆盖本格的起始格与其起始列（用于列宽还原） */
+      coverCell: PMNode | null;
+      coverFrom: number;
+    }
     const grid: Slot[][] = [];
-    const pending: Array<{ untilRow: number; from: number; to: number }> = [];
+    const pending: Array<{ untilRow: number; from: number; to: number; cell: PMNode }> = [];
     for (let r = 0; r < rows.length; r += 1) {
-      const slots: Slot[] = Array.from({ length: width }, () => ({ cell: null, covered: false }));
+      const slots: Slot[] = Array.from({ length: width }, () => ({ cell: null, covered: false, from: -1, coverCell: null, coverFrom: -1 }));
       for (const p of pending) {
         if (r > p.untilRow) continue;
-        for (let c = p.from; c < p.to; c += 1) slots[c] = { cell: null, covered: true };
+        for (let c = p.from; c < p.to; c += 1) {
+          slots[c] = { cell: null, covered: true, from: -1, coverCell: p.cell, coverFrom: p.from };
+        }
       }
       let c = 0;
       rows[r].forEach((cell) => {
         while (c < width && (slots[c].cell !== null || slots[c].covered)) c += 1;
         if (c >= width) return;
-        slots[c] = { cell, covered: false };
+        slots[c] = { cell, covered: false, from: c, coverCell: null, coverFrom: -1 };
+        // 跨列：后续槽位挂上起始格引用（列宽还原用），输出时仍是空单元格
+        for (let k = 1; c + k < width && k < colspanOf(cell); k += 1) {
+          slots[c + k] = { cell: null, covered: false, from: -1, coverCell: cell, coverFrom: c };
+        }
         if (rowspanOf(cell) > 1) {
-          pending.push({ untilRow: r + rowspanOf(cell) - 1, from: c, to: c + colspanOf(cell) });
+          pending.push({ untilRow: r + rowspanOf(cell) - 1, from: c, to: c + colspanOf(cell), cell });
         }
         c += colspanOf(cell);
       });
       grid.push(slots);
     }
+
+    // 列宽占位注释：按网格列取宽度（合并起始格的 colwidth 数组按跨列展开，
+    // 覆盖槽位取覆盖格对应列的宽度），只在存在列宽时写出，保证往返保真
+    const gridColWidths = grid[0].map((slot, c) => {
+      const cell = slot.cell ?? slot.coverCell;
+      if (!cell) return 0;
+      const from = slot.cell ? slot.from : slot.coverFrom;
+      const cw = cell.attrs.colwidth;
+      if (!Array.isArray(cw) || typeof cw[0] !== 'number') return 0;
+      return (cw as number[])[c - from] ?? 0;
+    });
+    const widthComment = tableWidthComment(
+      [gridColWidths.map((w) => ({ colwidth: w > 0 ? [w] : null }))],
+    );
+    if (widthComment) state.writeLine(widthComment.trimEnd());
 
     // 合并占位注释：收集所有 colspan>1 / rowspan>1 的起始格（网格坐标）
     const mergeRows: Array<Array<{ colspan?: unknown; rowspan?: unknown }>> = [];

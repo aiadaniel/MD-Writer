@@ -42,7 +42,7 @@ describe('markdown syntax plugin registry', () => {
       'tableMerge',
     ]);
     expect(getPluginFenceHandlers(schema)).toHaveLength(1);
-    expect(getPluginTokenInterceptors(schema)).toHaveLength(4);
+    expect(getPluginTokenInterceptors(schema)).toHaveLength(5);
     expect(Object.keys(getPluginTokenHandlers(schema)).sort()).toEqual([
       'dd_close',
       'dd_open',
