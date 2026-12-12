@@ -191,7 +191,7 @@ MD Writer 是一款跨平台 Markdown 编辑器，目标是用桌面原生边界
     `configVersion` 升到 11 并带迁移默认值；备份位置当前固定同目录，全局目录仍待做。
   - 清理：保存后按份数 / 天数清理旧快照，只清当前文档前缀；删单份优先走回收站，
     回收站不可用时退化为直接删除（历史是派生数据，不能因为回收站失败就报错）。
-  - 配套：`list_workspace_entries` 跳过 `.` 开头目录（顺带隐藏 `.images`）；watcher 事件按路径
+  - 配套：`list_workspace_entries` 跳过 `.` 开头目录但保留 `.images`（后改：图片目录要可见）；watcher 事件按路径
     分段判定 `is_history_path` 后丢弃，避免快照写入触发文件树抖动；全文搜索 `WalkBuilder`
     显式 `.hidden(true)`，历史目录不进搜索结果；改名 / 移动时 `relocate_document_history`
     搬迁历史目录，删除文件时 `trash_document_history` 一并清掉，失败只回 `history_warning`。

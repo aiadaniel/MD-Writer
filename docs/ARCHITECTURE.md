@@ -267,9 +267,9 @@ Native Plugins / OS APIs
 - 删除文件：`trash_document_history(doc)` 一并清掉历史，失败同样只回 `historyWarning`
 - 移动 / 删除目录：不动目录内部各文档的历史（随目录一起搬走，路径自然对齐）
 
-**隐藏目录的三处隔离**（缺一处就会漏进用户视野）：
+**隐藏目录的隔离**（缺一处就会漏进用户视野；`.images` 图片目录刻意保留在文件树里）：
 
-- `list_workspace_entries` 跳过 `.` 开头目录（顺带隐藏 `.images`）
+- `list_workspace_entries` 跳过 `.` 开头目录，但保留 `.images`（方便查看文档图片）
 - watcher 聚合事件时按路径分段判定 `is_history_path` 后丢弃，避免快照写入触发文件树抖动
 - 全文搜索 `WalkBuilder` 显式 `.hidden(true)`，历史目录不进搜索结果
 
