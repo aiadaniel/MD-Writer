@@ -1,0 +1,293 @@
+# 图床功能规划（Image Bed）
+
+> 状态：规划中 · 面向版本：2.x · 更新：2026-12-13
+>
+> 本文对应 `docs/ROADMAP.md` P9 的「图床上传（PicGo 协议）」长期项，目标是把当前「必须先保存文档才能插图」的限制变成可选项：图床关闭时行为完全不变，开启后粘贴/拖入图片直接上传并插入远程 URL。
+
+## 1. 背景与现状
+
+当前图片插入链路已经梳理清楚：
+
+- 粘贴：`MarkdownEditor.vue` 的 `handlePaste` 同步调用 `isPastedImage()`，实际处理在 `src/components/Editor/tiptap/editor-image-paste.ts`，把图片经 `saveDocumentImage()` 写入文档同级 `.images/`，插入相对路径 `src`。
+- 拖入操作系统图片：走 `src/components/Editor/tiptap/editor-image-drop.ts`，同样保存到 `.images/`；从文件树拖入图片则只引用已有文件，不复制（`editor-image-tree-drop.ts`）。应用窗口级拖放由 `src/composables/useAppWindowSession.ts` 处理，只打开 Markdown/文本/代码文件，不接收图片。
+- 未保存文档：粘贴与拖入都会拒绝插图，分别提示「请先保存文档后再粘贴图片，未保存的文档无法将图片保存到本地。」和「请先保存文档后再拖入图片，未保存的文档无法将图片保存到本地。」
+- 序列化：`![alt](src "title")` 由 `src/components/Editor/tiptap/markdown/serializer.ts` / `parser.ts` 处理；图片宽高以 `#width=&height=` fragment 编码（`extensions/image.ts`）。远程 URL 是合法 `src`，Markdown 语法层无需改动。
+- 其他入口：`src/services/tauri/document.ts` 已封装 `importDocumentImage()`（从本地文件导入图片到 `.images/`），目前无调用方；本期不接入图床，但后续可作为「本地图片一键上传图床」的入口。除粘贴/拖放外没有菜单、工具栏或命令面板插图入口。
+- 配置：主设置 `~/.md-writer/settings.json`（`src/stores/settings.ts`，`CURRENT_CONFIG_VERSION=12`，增量迁移 + 300ms 防抖写盘，Rust 侧 `src-tauri/src/commands/config.rs`）；AI 配置独立存 `~/.md-writer/ai-config.json`（`src/stores/aiConfig.ts` + `src/services/tauri/ai.ts` + `src-tauri/src/commands/ai.rs`）。
+- 网络：Rust 侧已有 `reqwest 0.12`（仅 `json`/`stream` feature，**没有 multipart**）、`tokio`、`base64`、`sha2`；`image.rs` 只有下载图片，没有上传能力；没有 keychain 依赖或插件。
+
+## 2. 目标与非目标
+
+**本期目标**
+
+1. 支持两类图床 Provider：外部 HTTP 图床服务（PicGo 常见响应格式、可配置）与 S3 兼容对象存储（AWS S3 / 阿里云 OSS / 腾讯云 COS / 华为 OBS / Cloudflare R2 / MinIO 等，内置逐厂商预设，见 §4.4）。
+2. 多实例配置：新增、编辑、启用/停用、删除、设为默认；设置弹窗新增「图床」分组。
+3. 编辑器粘贴/拖入走图床上传并插入远程 URL；**未启用图床时保持现状**（保存到文档同级 `.images/`，相对路径引用）。
+4. 图片管理界面：已上传图片记录列表，支持按 Provider 筛选、搜索、复制 URL / Markdown、删除（远端 + 本地记录）。
+5. 图片处理与限制：格式/大小校验、可选压缩、最大尺寸缩放与格式转换规则（详见 §4.7；本期不做裁剪）。
+6. 解决核心痛点：图床开启时，未保存文档也能直接插图。
+
+**非目标（本期不做）**
+
+- 本地图床、自定义插件式 Provider SDK、图床间迁移已有图片、批量重新上传历史文档。
+- 自动替换文档中已有的 `.images/` 引用为远程 URL。
+- 图片裁剪（cropping）、按 Subject/BBox 的智能裁切、GIF 帧编辑、上传后自动重写 Markdown 中的图片尺寸。
+- 系统钥匙串集成（本期不做：密钥采用固定密钥加密后存本地配置，见 §9 权限与安全）。
+
+## 3. 总体设计
+
+```
+粘贴/拖入图片 (MarkdownEditor.vue)
+        │
+        ▼
+统一插入调度器 (editor-image-upload.ts)
+   校验 + 压缩 (image-processing.ts)
+        │
+   ┌────┴─────┐
+   │          │
+图床启用?   图床未启用
+   │          │
+   ▼          ▼
+imagebedUpload   saveDocumentImage（现有链路）
+   │          │
+   ▼          ▼
+远程 URL      .images/ 相对路径
+   │          │
+   └────┬─────┘
+        ▼
+  image 节点 → Markdown 序列化
+```
+
+设计原则：
+
+- **图床是显式启用的替代通道**：默认 `enabled: false`；只要图床没开，所有现有行为逐字保留，包括未保存文档的提示语。
+- **配置与主设置隔离**：图床配置（凭据加密后存储）放独立文件，不动 `CURRENT_CONFIG_VERSION=12`，避免凭据进入会随主设置迁移/备份的文件。
+- **Rust 负责网络与签名，前端负责交互与图片处理**：与现有 Tauri command 分层一致。
+- **能力探测而非假设**：每个 Provider 声明支持的能力（上传 / 删除 / 列表），UI 按能力显示按钮。
+
+## 4. 数据结构与抽象
+
+### 4.1 配置文件
+
+两个新文件放在 `~/.md-writer/`（沿用 ai-config 的位置约定）：
+
+- `imagebed-config.json`：`{ configVersion: 1, global: {...}, providers: [...] }`
+  - `global`：`enabled`、`defaultProviderId`、`keyPrefix`（默认 `md-writer`，可自定义）、`maxSizeMb`（默认 10）、`maxDimension`（默认 2560，0 表示不缩放）、`compressEnabled`（默认 false）、`quality`（默认 0.85）、`allowedMimeTypes`
+  - `providers[]`：`id`、`presetId`、`name`、`kind`（`http` | `s3`）、`enabled` 及 kind 相关字段
+    - HTTP：`uploadUrl`、`method`（默认 POST）、`fileField`（默认 `file`）、`headers: Record<string,string>`、`bodyFormat`（`multipart` | `raw`）、`urlJsonPath`（如 `data.url`，空表示取响应正文）
+    - S3：`presetId`（指向 §4.4 厂商预设）、`scheme`（`https` | `http`）、`endpoint`、`bucket`、`region`、`accessKeyId`、`secretAccessKey`、`sessionToken`（可选，用于 STS 临时凭据）、`pathStyle`、`signingService`（V4 签名 service，默认 `s3`，COS 用 `cos`）、`publicUrlTemplate`、`acl`
+    - **凭据字段加密**：`secretAccessKey`、`sessionToken` 及 HTTP `headers` 中的敏感值在落盘前用固定密钥加密（见 §9）；配置文件中只存密文，读取层透明解密后供 Rust 端使用。
+- `imagebed-index.json`：上传记录 `UploadRecord[]`：`id`、`providerId`、`url`、`key`、`fileName`、`size`、`mimeType`、`sha256`、`markdown`、`createdAtMs`。
+
+**对象键（key）命名规范（跨图床统一）**：凡是需要区分目录/桶的图床（S3 兼容、以及支持自定义目录的 HTTP 图床），对象键采用 `{keyPrefix}/{文件名称}/图片文件名称.后缀` 格式。`keyPrefix` 是全局可配置项，默认值 `md-writer`，用户可自行修改（如改为 `blog` 或 `notes/2026`）；未保存文档使用 `{keyPrefix}/未命名文档/`。例如文档 `项目计划.md` 中粘贴 `架构图.png` → 默认 key 为 `md-writer/项目计划/架构图.png`。规则详见 §4.5。
+
+TS 类型放 `src/services/tauri/imagebed.ts`（与 Rust 的 camelCase 字段一一对应），使用显式可选字段的联合类型而不是 `index signature` 兜底；Rust 模型放 `src-tauri/src/models.rs`，沿用 `#[serde(rename_all = "camelCase")]` 和 `#[serde(default)]`。
+
+### 4.2 Provider 抽象（Rust，位于新建 `src-tauri/src/commands/imagebed.rs`）
+
+```rust
+trait ImageBedProvider: Send + Sync {
+    fn capabilities(&self) -> ProviderCapabilities;   // upload / delete / list
+    async fn upload(&self, req: UploadImageRequest) -> Result<UploadResult, AppError>;
+    async fn delete(&self, record: &UploadRecord) -> Result<(), AppError> {
+        Err(AppError::Validation("该图床不支持删除".into()))
+    }
+}
+```
+
+- `UploadImageRequest { providerId, objectKey, fileName, mimeType, base64 }`；`UploadResult { url, key, providerId, size, mimeType, sha256 }`。`objectKey` 由前端按 §4.5 计算，Rust 校验格式后用于 PUT 路径。注意：样图/尺寸调整后插入的图片 `src` 会带 `#width=&height=` fragment（`image.ts` 的约定），远程 URL 拼接 fragment 时不得破坏查询参数，需回归验证解析路径。
+- `list` 不调用远端 API（多数图床没有列举接口），只查本地索引；索引删除需与远端删除在同一命令内完成（远端成功后再删记录，删除能力不支持时只删记录并提示）。
+- 命令清单（7 个）：`imagebed_list_presets`、`read_imagebed_config`、`write_imagebed_config`、`imagebed_test_upload`、`imagebed_upload`、`imagebed_delete`、`imagebed_list_records`。注册需改三处：`src-tauri/src/commands/imagebed.rs` 实现 → `src-tauri/src/commands/mod.rs` 的 `pub use` 导出（否则 `lib.rs:9` 的 `use commands::*` 看不到）→ `src-tauri/src/lib.rs` 的 `generate_handler!`；前端在 `src/services/tauri/command-names.ts` 加常量。自定义命令无需改 capabilities；只有新增菜单项时才改 `menu.rs`。
+
+### 4.3 Provider 实现要点
+
+- HTTP Provider 用 multipart 上传：必须先把 `reqwest` 的 features 从 `["json","stream"]` 扩为 `["json","stream","multipart"]`（当前 Cargo.toml 未启用，直接写 `ReqwestMultipart` 会编译失败）；按 `urlJsonPath` 从 JSON 响应提取 URL（兼容 PicGo 常见 `{data:{url}}` / `{url}` 格式）；非 2xx 返回带状态码和**截断**响应片段的 `AppError::Network`，错误信息中屏蔽密钥。字段名/额外表单字段/headers 均可配置，`bodyFormat=raw` 时直接把字节作为请求体（适用于部分自定义服务）。
+- S3 Provider 使用官方 `aws-sigv4` + `aws-credential-types` crate 生成 SigV4 签名后 PUT；`publicUrlTemplate` 支持 `{endpoint}/{bucket}/{key}` / `{bucket}.{endpoint}/{key}` 形式的自定义 CDN 域名；存在 `sessionToken` 时签名自动附加 `x-amz-security-token` 头（支持 STS 临时凭据，但凭据刷新留给后续 PR）。需要注意部分厂商 V4 签名差异（如腾讯云 COS 的 signing service 名是 `cos` 而非 `s3`），preset 需提供 `signingService` 字段（默认 `s3`）。
+
+### 4.4 各厂商 S3 兼容预设（补齐点）
+
+原先规划只写了「S3 兼容」，没有覆盖国内主流厂商。现增加内置预设表，`imagebed_list_presets` 返回给前端，设置面板「添加图床」时选预设即自动填好以下字段，用户只需填 bucket / AK / SK / 自定义域名：
+
+| 预设 ID | 厂商 / 服务 | endpoint（不含协议） | region | pathStyle | 签名版本 | 默认公网 URL 模板 | 备注 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `s3-aws` | AWS S3 | `s3.{region}.amazonaws.com` | 用户填写（如 `us-east-1`） | false | v4（service=`s3`） | `https://{bucket}.s3.{region}.amazonaws.com/{key}` | 标准 S3 |
+| `oss-aliyun` | 阿里云 OSS | `s3.{region}.aliyuncs.com`（S3 兼容端点；如 `s3.oss-cn-hangzhou.aliyuncs.com`） | 如 `oss-cn-hangzhou` | false（虚拟主机风格） | v4（service=`s3`；OSS V1 已对新用户关闭） | `https://{bucket}.{endpoint}/{key}` | 必须走 S3 兼容端点才能用 SigV4；自定义域名与 path-style 需按 Bucket 设置核对 |
+| `cos-tencent` | 腾讯云 COS | `cos.{region}.myqcloud.com` | 如 `ap-guangzhou` | false | v4（**service=`cos`**，非 `s3`） | `https://{bucket}-{appId}.cos.{region}.myqcloud.com/{key}` | Bucket 需带 appId 后缀；service 名称错误会导致签名失败 |
+| `obs-huawei` | 华为 OBS | `obs.{region}.myhuaweicloud.com` | 如 `cn-north-4` | false | v4（service=`s3`，需实测确认） | `https://{bucket}.obs.{region}.myhuaweicloud.com/{key}` | S3 兼容 API 与原生 API 不要混用 |
+| `r2-cloudflare` | Cloudflare R2 | `{accountId}.r2.cloudflarestorage.com` | `auto` | true（R2 常用 path-style） | v4（service=`s3`） | 用户必填（R2 公网访问需绑定自定义域或 `r2.dev`） | 免流量费，适合图床 |
+| `minio` | MinIO 自建 | 用户填写（如 `localhost:9000`） | 用户填写（如 `us-east-1`） | true | v4（service=`s3`） | `http://{endpoint}/{bucket}/{key}` | 本地/自建常为 `http`，scheme 可改 |
+| `s3-generic` | 通用 S3 兼容 | 用户填写 | 用户填写 | 用户选择 | v4（service 可配） | 用户填写 | 兜底模板，覆盖其他厂商 |
+
+约定与实现要点：
+
+- `endpoint` 一律填**不含协议**的主机名，由 preset 提供 `scheme`（默认 `https`，MinIO 本地可改 `http`）；这样签名时的 Host 头与 URL 组装保持一致，避免重复协议前缀。
+- `publicUrlTemplate` 默认模板由 preset 提供，支持占位符 `{bucket}` / `{region}` / `{endpoint}` / `{accountId}` / `{key}`；用户绑定 CDN 后可直接改写模板，例如阿里云图片处理样式 `.../{key}?x-oss-process=image/resize,w_800`。
+- 厂商差异集中在 preset 中处理，`S3Provider` 主体只有「按配置组装 URL + SigV4 签名 + PUT」一条路径，避免为每个厂商写分支。
+- 区域字符串大小写、是否允许 path-style、是否需要 appId 等由 preset 默认值 + 表单提示表达；配置校验只检查必填项与 URL 格式，不猜测厂商规则。
+- 预设列表定义放 Rust：`src-tauri/src/commands/imagebed.rs` 中 `const PRESETS: &[ImageBedPreset]`，纯函数 `preset_by_id()` 便于单测；前端只定义类型，不重复数据。
+- 表中 endpoint / 签名 service 等厂商细节截至 2026-12 依据公开文档整理，厂商可能调整；上线前对每家至少做一次真实 PUT 验证，尤其阿里云 S3 兼容端点、COS 的 `cos` service 名和 OBS 的兼容端点。
+- 与 SSO 的关系：本节补齐的是「各厂商对象存储预设」，与 IAM Identity Center / 企业 SSO 无关；后者属于临时凭据获取与刷新（见 §9），本期仍不做，但配置里的 `sessionToken` 字段已为 STS 场景留好位置。
+
+### 4.5 对象键命名与同名策略
+
+格式固定为 `{keyPrefix}/{文件名称}/图片文件名称.后缀`，`keyPrefix` 为全局可配置项，默认 `md-writer`：
+
+- `{keyPrefix}`：可自定义前缀（如 `blog`、`notes/2026`），便于在桶内区分应用/用途并配置生命周期规则。默认 `md-writer`；校验规则：去除首尾 `/`，禁止空段与 `..` 段，允许多级（如 `notes/2026`）；留空时回退到默认值 `md-writer`。修改前缀只影响此后上传的新对象，已有引用不迁移。
+- `{文件名称}`：取当前 Markdown 文档的主文件名（去掉 `.md` / `.markdown` 后缀，保留中文与空格）。文档尚未保存时固定用 `未命名文档`；文档重命名后新上传的图片进入新目录，已有引用不迁移（与现有 `.images/` 行为一致）。
+- `图片文件名称.后缀`：粘贴板截图用 `pasted-{timestamp}.{ext}`（沿用 `buildImageFileName()` 的兜底规则），拖入文件保留原文件名；后缀一律小写。名称做安全化处理：去掉路径分隔符与控制字符，避免生成 `../` 之类的键段。
+- **同名处理**：默认不覆盖——若同名 key 已存在（本地索引中有记录），在文件名后追加 `-2`、`-3`… 再上传。S3 上传用带条件的 PUT（`If-None-Match: *`）兜底并发冲突，收到 `412 PreconditionFailed` 时递增后缀重试（最多 5 次）；不支持条件 PUT 的图床只依赖本地索引去重并说明局限。
+- HTTP 图床若服务端自行决定文件名（响应 URL 与请求的 key 不一致），以服务端返回的 URL 为准，但本地索引的 `key` 仍记录我们请求时使用的 key，便于管理界面的「删除」操作。
+- 该 key 通过 `UploadImageRequest` 传给 Rust（字段 `objectKey`，由前端按上述规则计算），Rust 再做一次格式校验后用于 S3 的 PUT 路径或 HTTP 图床的 `fileField` 附加字段（预设可声明是否接受自定义文件名）。
+- `publicUrlTemplate` 中的 `{key}` 即此完整 key，需做 URL 编码（每个路径段单独编码，中文转 percent-encoding，但保留 `/` 作为层级分隔符）。
+
+### 4.6 前端抽象
+
+- `src/stores/imagebedConfig.ts`：`config` / `presets` / `isLoaded` / `activeProvider` getter（默认实例失效时回退第一个启用实例）、`load()` / `save()` / 增删改实例。仿 `aiConfig.ts` 的 store + service 模式，不做防抖写盘。
+- `src/utils/image-processing.ts`：`validateImage(file, limits)` 与 `compressImage(file, options)`。SVG / GIF 不压缩只校验；canvas 缩放 + 转码（JPEG/WebP）后再上传。Rust 侧同时做 base64 解码后的大小上限校验，防 IPC 滥用。
+- `src/utils/imagebed-object-key.ts`：`buildObjectKey(documentPath, fileName, keyPrefix)` 按 §4.5 生成 key（第三参数省略时用默认值 `md-writer`），`sanitizeKeySegment()` / `normalizeKeyPrefix()` 做名称与前缀安全化，`nextAvailableKey()` 处理同名后缀。纯函数、便于 Vitest 覆盖。
+- `src/components/Editor/tiptap/editor-image-upload.ts`：统一 `insertImages(files, view, clipboardEvent|null)`。粘贴路径由 `editor-image-paste.ts`、拖入路径由 `editor-image-drop.ts` 调用；文件树拖入路径不改。
+
+### 4.7 图片处理规则（压缩 / 格式 / 尺寸）
+
+处理顺序：校验 →（可选）缩放与转码 →（可选）按目标体积再压缩 → 上传。规则如下：
+
+- **校验**：`allowedMimeTypes` 默认 `image/png,image/jpeg,image/webp,image/gif,image/svg+xml`；单文件解码前按 `maxSizeMb`（默认 10）校验；非白名单格式直接报错，不上传。
+- **缩放**：`maxDimension`（默认 2560，0=不缩放）仅缩小不放大，保持宽高比；缩放后写回远端 URL 的 `#width=&height=` fragment（沿用 `image.ts` 约定）。
+- **压缩**：`compressEnabled=false` 时原样上传；开启时按 `quality`（默认 0.85）编码 JPEG/WebP。若仍超过 `maxSizeMb`，按 quality 每次降 0.1 重试（最低 0.5）再降边长的 20%，最多 3 轮；仍超限则明确报错，不静默上传原图。
+- **格式转换**：默认保持原格式；仅在 `compressEnabled=true` 且原格式为 PNG/JPEG 时可选转成 WebP（配置 `convertToWebP`，默认 false，需考虑目标平台兼容性）；GIF/SVG 永不转换/压缩，只校验。
+- **不裁剪**：本期不做裁剪（见 §2 非目标）；CMS 侧的「按缩放参数动态裁图」（如 `?x-oss-process=...`）仅作为 `publicUrlTemplate` 的可选模板，不改变上传的原始字节。
+- **透明通道**：PNG→JPEG 转换会丢透明，转换前检测 alpha 通道；有透明则保持 PNG/WebP，不转 JPEG。
+- **元数据**：压缩后不保留 EXIF（canvas 重绘天然丢弃），文档需说明这对摄影类图片的影响。
+
+### 4.8 API 设计（Tauri 命令契约）
+
+命令清单与注册位置见 §4.2；此处约定输入输出（均为 camelCase，Rust 侧 `#[serde(rename_all="camelCase")]`）：
+
+| 命令 | 入参 | 返回 | 失败语义 |
+| --- | --- | --- | --- |
+| `imagebed_list_presets` | 无 | `ImageBedPreset[]` | 无失败路径 |
+| `read_imagebed_config` | 无 | `ImageBedConfigFile`（缺文件时返回默认值） | IO 错误 → `AppError::Native` |
+| `write_imagebed_config` | `ImageBedConfigFile` | 规范化后的 `ImageBedConfigFile` | 校验失败 → `AppError::Validation`（id 重复、URL 非 http(s)、必填缺失） |
+| `imagebed_test_upload` | `{ providerId }` | `{ ok: true, url }` | 上传失败 → `AppError::Network`，错误信息含状态码但不含密钥 |
+| `imagebed_upload` | `UploadImageRequest`（§4.2） | `UploadResult`（§4.2） | 同上；写索引失败单独告警但不撤销已上传对象 |
+| `imagebed_delete` | `{ providerId, key }` | `{ remoteDeleted: boolean }` | 远端失败 → `AppError::Network`；能力不支持时只删本地记录并返回 `remoteDeleted:false` |
+| `imagebed_list_records` | `{ providerId?: string }` | `UploadRecord[]`（按 `createdAtMs` 倒序） | 索引缺失 → 返回 `[]` |
+
+约定：所有命令为非阻塞 async（除纯配置读写）；上传中的进度事件本期不实现，UI 以 spinner 表示；多图逐张调用 `imagebed_upload`，由前端汇总结果。索引写入用文件锁串行化，避免多图并发写坏文件。
+
+## 5. 分阶段实施（每阶段可独立成 PR）
+
+### PR1：配置层与 Rust 命令骨架
+
+新增 `src/services/tauri/imagebed.ts`、`src/stores/imagebedConfig.ts`、`src-tauri/src/commands/imagebed.rs`；修改 `src-tauri/src/models.rs`、`src-tauri/src/commands/mod.rs`、`src-tauri/src/lib.rs`、`src/services/tauri/command-names.ts`。
+
+验收：缺文件时读回默认配置（`enabled: false`）；写入校验 id 唯一、URL 协议、必填字段并原子写；凭据字段加密落盘（配置文件中 grep 不到明文 AK/SK），读回时透明解密；`settings.json` 不受影响。测试：Rust 配置 roundtrip/校验/加解密单测、`src/services/tauri/__tests__/imagebed.spec.ts`、`src/stores/__tests__/imagebedConfig.spec.ts`。
+
+### PR2：Provider 上传 / 删除 / 记录
+
+在 `imagebed.rs` 实现 `HttpProvider` 与 `S3Provider`（含 §4.4 七个厂商预设）；同时在 `Cargo.toml` 给 `reqwest` 增加 `multipart` feature；完成 §4.2 列出的全部七个命令注册（含 `mod.rs` 导出）；上传成功写 `imagebed-index.json`。
+
+验收：HTTP provider 用本地 mock server 验证 multipart 字段、JSON Path 提取、错误码、`raw` body 模式；S3 用固定时间/固定密钥的签名向量测试，至少覆盖 AWS（virtual-hosted）与 R2（path-style）两种 URL 组装，并覆盖 `signingService=cos`（腾讯云）；`publicUrlTemplate` 各占位符替换正确（含中文 key 的 percent-encoding 与 `/` 层级保留）；条件 PUT 的 `412` 重试路径有测试；删除后远端与索引一致；密钥不出现在任何错误文本中。
+
+### PR3：图片校验与压缩
+
+新增 `src/utils/image-processing.ts`、`src/utils/imagebed-object-key.ts` 与测试；图床配置 global 段提供参数。
+
+验收：格式白名单、大小上限、最大边长、质量参数边界均有测试；SVG/GIF 跳过压缩；压缩失败时明确报错而不静默上传原图；对象键生成覆盖中/英文文件名、未保存文档、特殊字符、同名 `-2` 递增与 URL 编码，并覆盖默认前缀、自定义多级前缀（`notes/2026`）与非法前缀回退。
+
+### PR4：编辑器链路改造（核心）
+
+新增 `editor-image-upload.ts`；改写 `editor-image-paste.ts` 与 `editor-image-drop.ts`；`src/composables/useAppWindowSession.ts` 的应用级文件拖放逻辑保持不变（它只处理 Markdown/文本/代码文件，不接图片）。
+
+验收矩阵：
+
+| 场景 | 期望行为 |
+| --- | --- |
+| 图床关 + 已保存文档 | 现行 `.images/` 链路，输出相对路径（零回归） |
+| 图床关 + 未保存文档 | 提示「请先保存文档，或在设置中启用图床」，不插入 |
+| 图床开 + 未保存文档 | 直接上传，插入远程 URL，不再要求保存 |
+| 图床开 + 上传失败 | 明确错误提示（网络/鉴权/状态码），不插入、不自动回退本地 |
+| 文件树拖入图片 | 保持现状（引用已有文件，不受图床影响） |
+
+测试：新增 `src/components/Editor/tiptap/__tests__/editor-image-upload.spec.ts` 覆盖上表（含多图逐张上传与部分失败汇总）；补充远程 URL + `#width=&height=` fragment 的 parse/serialize roundtrip 用例；现有 `editor-image-tree-drop.spec.ts` 语义不变。
+
+### PR5：设置 UI 与图片管理界面
+
+修改 `src/components/Settings/SettingsSidebarNav.vue`（`SettingsTabKey` 与 tabs 数组）、`SettingsModal.vue`（`tabMeta` + 面板 `v-show`）；新增 `src/components/Settings/ImagebedSettingsPanel.vue`（仿 `AiSettingsPanel.vue`：总开关、按厂商分组的预设快速添加、实例列表「设为默认/启用/删除」、表单自动填入预设字段、测试上传、压缩参数、对象键前缀 `keyPrefix` 设置）和图片管理视图（建议 `src/components/ImageManager/ImageManagerView.vue`，列表/筛选/搜索/复制/删除）。入口：优先在 `src/commands/registry.ts` + `src/composables/useCommandDispatcher.ts` 注册 `view.imageManager` 命令；若想减少首期改动，可先内嵌在设置面板的子区。
+
+验收：无 Provider 时显示引导；`capabilities` 不支持删除时不显示删除按钮；删除有确认；错误提示复用现有 toast / `image-paste-warning` 风格。
+
+### PR6：文档与路线图
+
+在 `README.zh-CN.md` / `docs/` 增补图床配置说明（含 HTTP 响应格式示例、各厂商 S3 兼容预设配置示例、固定密钥加密存储的强度说明与 SSO/STS 的范围说明），把 `docs/ROADMAP.md:316` 的条目标记为完成或拆分。提交按 conventional commits：`feat(imagebed): ...` / `feat(editor): ...` / `docs: ...`。
+
+### 里程碑与排期（相对工期，从 PR1 启动算起）
+
+| PR | 预估工期 | 前置依赖 | 可交付验证点 |
+| --- | --- | --- | --- |
+| PR1 配置层 | 1–2 天 | 无 | 配置读写/校验单测通过，设置文件不污染 `settings.json` |
+| PR2 Provider | 3–4 天 | PR1 | HTTP mock + S3 签名向量通过，至少一家真实服务 PUT 成功 |
+| PR3 图片处理 | 2 天 | 无（可与 PR2 并行） | 压缩/校验/对象键单测通过 |
+| PR4 编辑器链路 | 2–3 天 | PR1、PR3 | §5 验收矩阵全绿，零回归 |
+| PR5 UI | 3–4 天 | PR2、PR4 | 手动走通「配置→上传→管理→删除」闭环 |
+| PR6 文档 | 0.5 天 | PR1–PR5 | 文档与路线图更新 |
+
+合计约 11–15 人日（单人串行约 2.5–3 周）。关键路径：PR1 → PR2 → PR5；PR3 可与 PR2 并行。排期为估算，不含各家厂商真实账号申请与联调等待时间。
+
+## 6. 关键决策与取舍
+
+- **S3 签名**：推荐引入 `aws-sigv4` + `aws-credential-types` 官方 crate，不手写 SigV4。手写方案在 canonical URI 编码、payload hash、header 排序上极易出错，且各 S3 兼容厂商路径风格不同；官方 crate 用固定向量测试即可验收。代价是首次引入增加编译时间。
+- **密钥存储**：凭据（S3 的 `secretAccessKey`/`sessionToken`、HTTP headers 中的 token）使用**固定密钥加密**后存入独立的 `imagebed-config.json`，读取时透明解密供签名/请求使用；不引入系统钥匙串（keyring）或其他加密方案。固定密钥内置于应用，属于「防明文泄露」级别的轻量保护，不能防御能读取应用二进制的攻击者，文档中如实说明。绝不让凭据进入 `settings.json`。配置版本从 1 起，若将来更换加密算法需带版本号字段以便在读取层兼容解密。
+- **图片处理位置**：前端 canvas 做压缩（无 Rust image crate 依赖、链路与现有 base64 一致），Rust 只做兜底校验。默认 `maxSizeMb=10`，先压缩再过 IPC；GIF/SVG 不压缩。
+- **失败不自动回退本地**：回退会造成同一篇文档中相对路径与远程 URL 混用，语义混乱且用户不知情；只在用户显式关闭图床后走 `.images/`。错误提示带原因，图片字节留在剪贴板可重试。
+- **未保存文档**：图床开启时不检查 `currentFile.path`（解决 P9 痛点）；关闭时保留现有提示。远程 URL 不依赖文档位置，「另存为」后无需重写引用。远程图片的读取分三条路径：编辑器显示由 `extensions/image.ts` 通过 `fetchRemoteImageData()` 抓取并缓存（带失败降级）；长图 / PDF / Word 由 `useExportActions.ts` 的 `inlineHtmlImages()` 内联；复制到微信 / HTML 导出只把远程 URL 写进 HTML，**不内联**，图片能否显示取决于目标平台是否能访问该 URL（私有桶/CDN 鉴权会失败），需在设置 UI 中提示这一点。
+- **并发与竞态**：上传开始时快照 Provider 配置，UI 禁用当前 Provider 的编辑直到在途任务结束；索引写入串行化；多窗口改配置沿用 ai-config 的 last-write-wins 策略，本期不做跨窗口同步。
+
+## 7. 测试策略
+
+- **Vitest**（`vitest.config.ts`：node 环境，仅 `src/**/__tests__/**/*.spec.ts`）：store 状态与增删默认值、service 参数映射、上传调度三分支、校验纯函数。canvas 相关逻辑把参数计算抽成纯函数，DOM 部分用 mock。
+- **Rust**（模块内 `#[cfg(test)]`）：配置读写与校验（临时目录）、原子写与 .bak 行为、SigV4 固定向量、HTTP mock server（注意 `no_proxy()` 对 loopback 的处理）、索引并发追加、错误信息脱敏。
+- **安全测试**：凭据加密落盘（配置文件中不含明文 AK/SK/token，读取时正确解密）、错误消息脱敏（AK/SK、header token 不出现在任何返回文本）、SSRF 地址黑名单（含 MinIO 本地例外开关）、MIME 伪装（扩展名与实际字节不符时拒绝）、SVG 默认禁用。
+- **人工端到端清单**：粘贴/拖入（保存与未保存、多图、超大图）、图床关闭时的 `.images/` 回归、HTTP 与 S3 各一次真实上传、删除一致性、含远程图片的编辑器显示与三类导出、设置项重载后持久化、配置中的 `keyPrefix` 与缩放/压缩参数确实生效。
+
+## 8. 风险清单
+
+| 风险 | 缓解 |
+| --- | --- |
+| HTTP 图床响应格式碎片化 | `urlJsonPath` 可配置 + 预设模板；错误响应原样截断展示 |
+| S3 兼容厂商差异（path-style、自定义域名、region 为空） | §4.4 内置七种预设；全部显式配置；固定向量 + 至少两种真实服务验证 |
+| 企业 SSO / IAM 临时凭据过期导致上传失败 | 配置已支持 `sessionToken` 手填 STS 凭据；自动获取与刷新列为后续 PR，凭据过期时给出明确提示 |
+| 加密密钥内置导致的强度上限 | 固定密钥加密仅防明文泄露，防不了逆向；文档如实说明，用户侧凭据轮换由厂商侧完成 |
+| base64 经 IPC 的大内存开销 | 前端先压缩、默认 10MB 上限、Rust 双端校验 |
+| 上传中切换/删除 Provider | 上传时快照配置，UI 临时锁定 |
+| 远程 URL 与本地 `.images/` 混用 | 由「图床总开关」单一决策，不做静默回退 |
+| 导出链路对远程图片的依赖 | 长图/PDF/Word 复用 `fetchRemoteImageData` 内联；微信/HTML 不内联，私有桶图片可能不显示，UI 明确提示 |
+| 图片宽高 fragment 与远程 URL 查询参数冲突 | `image.ts` 的 `#width=&height=` 追加到 URL 末尾，含 query 的 CDN 签名 URL 需回归解析与显示 |
+
+## 9. 权限与安全
+
+- **本地凭据**：凭据（S3 的 `secretAccessKey`/`sessionToken`、HTTP headers 中的 token）使用固定密钥加密后存 `~/.md-writer/imagebed-config.json`（配置文件中只有密文；读取层透明解密，仅 Rust 侧拿到明文）。算法采用普通对称加密 + 固定内置密钥（不引入系统钥匙串或其他加密方案），密文带简单版本前缀以便日后升级；具体算法在 PR1 确定并写进实现文档。写入后仍设 0600（Windows 依赖用户目录 ACL）。代码层不打印凭据：`imagebed_*` 命令的错误信息只含状态码与截断响应，且需过滤配置中的 header 值；测试必须覆盖「错误信息脱敏」与「配置文件中不含明文凭据」。
+- **权限边界**：新增命令均为自定义 Tauri command，无需扩展 `src-tauri/capabilities/*.json` 的插件权限（已核对现有 capabilities 仅登记 event/window/dialog/opener/window-state/clipboard）。不要给前端传递可签署任意请求的长期凭据代理能力；签名只在 Rust 侧完成。
+- **远端权限**：S3 侧重用用户自己的 AK/SK，IAM 策略至少包含 `s3:PutObject` 和 `s3:DeleteObject`（若启用删除）；HTTP 图床用用户签发的 API Token。文档需给出两家代表厂商（AWS、阿里云）的最小权限示例。
+- **SSRF 风险**：`uploadUrl`/`endpoint` 由用户自填，仅允许 http(s) 协议并拒绝指向本机/内网地址（排除 localhost、127.0.0.0/8、10/8、172.16/12、192.168/16、169.254/16），避免被诱导向内网发请求；MinIO 本地地址是例外，需用户显式开启「允许本地端点」开关。
+- **传输安全**：默认强制 HTTPS，只有显式配置 `scheme: http` 或本地端点开关开启时才允许明文 HTTP；`publicUrlTemplate` 同样只允许 http(s)。
+- **内容安全**：上传的字节不经服务端转码前先检查 magic number 与声明的 MIME 一致（防伪装扩展名）；SVG 存在脚本注入风险，默认不在 `allowedMimeTypes` 中启用，启用时上传后仅以 `<img>` 引用而非内联渲染。
+- **审计与恢复**：`imagebed-index.json` 记录谁/何时上传（key、size、sha256、createdAtMs），删除远端与索引的操作提供确认对话框；索引无 .bak 备份（对比主设置），需在文档中提示用户勿手动编辑。密钥轮换/吊销完全由用户在厂商侧完成，应用只提供修改配置入口。
+
+## 10. 性能与容量评估
+
+- **单图**：默认上限 10MB，缩放上限 2560px，压缩后典型 200KB–2MB；base64 经 IPC 约为原始字节的 1.33 倍，13MB 字符串量级在 Tauri IPC 可接受，但需在低端机上实测粘贴大图的 UI 阻塞时间。
+- **多图**：逐张串行上传（本期不做并发），10 张 2MB 图片约产生 20–60 秒等待（取决于网络）；UI 必须显示队列进度/失败数，避免用户误以为卡死。后续可加 2–3 并发。
+- **索引容量**：`imagebed-index.json` 每条记录约 300–500 字节，1 万条约 3–5MB；读写是整文件重写，超过 1 万条时需评估分页/按 provider 分文件，本期通过「只显示最近 1000 条 + 搜索过滤」约束 UI 开销，但索引文件仍全量读写。
+- **远端流量**：对象存储按请求+流量计费，图床场景主要是 PUT 与 GET；需在文档提示公网流量费用（Cloudflare R2 免出向流量费是优势但需绑定域名）；错误重试最多 3 次且带指数退避（1s/2s/4s），避免鉴权错误时风暴。
+- **内存**：编辑器已有限制远端图片并发抓取（`extensions/image.ts` 的队列），缓存 TTL 机制复用；图床新插入的远程图片进入同一缓存路径，无需额外实现。
+
+## 11. 验收总览
+
+1. 全新安装默认图床关闭：所有图片相关行为与当前版本逐字一致。
+2. 配置一个 HTTP 图床并设为默认，未保存新建文档粘贴截图 → 出现远程 Markdown 图片链接。
+3. 从预设添加阿里云 OSS / 腾讯云 COS 等实例，拖入多张图片 → 全部上传成功，默认对象键形如 `md-writer/项目计划/架构图.png`；把 `keyPrefix` 改为自定义值（如 `blog`）后上传，键形如 `blog/项目计划/架构图.png`。图片管理界面可见记录。
+4. 复制 URL / Markdown、删除远端与记录、按 Provider 筛选与搜索均可用。
+5. 超过大小上限或非白名单格式有明确提示，不产生上传请求；开启压缩后大图尺寸/体积下降且宽高 fragment 正确。
+6. 配置文件中无明文凭据（密文存储、读取后可用）；错误信息、日志中不出现 AK/SK 或 header token；向内网地址配置端点被拒绝（除非显式开启本地端点开关）。
+7. `bun run test`、`bun run lint`、`bun run build`、`cargo test` 全部通过。
