@@ -30,6 +30,7 @@ import { Callout } from './extensions/callout';
 import { Frontmatter } from './extensions/frontmatter';
 import { TableOfContents } from './extensions/toc';
 import { Emoji } from './extensions/emoji';
+import { EmojiSuggestion, type EmojiMenuController } from './extensions/emoji-suggestion';
 import { MarkdownInput } from './extensions/markdown-input';
 import { MarkdownPaste } from './extensions/markdown-paste';
 import { Superscript, Subscript } from './extensions/sub-sup';
@@ -75,6 +76,10 @@ interface EditorExtensionOptions {
   slashMenuRef: Ref<SlashMenuController | null>;
   slashMenuItems: Ref<SlashCommandItem[]>;
   slashMenuCommand: Ref<(item: SlashCommandItem) => void>;
+  /** Emoji 自动补全菜单（输入 `:` 触发），与 slash 菜单分开一套状态；缺省时不注册。 */
+  emojiMenuRef?: Ref<EmojiMenuController | null>;
+  emojiMenuItems?: Ref<SlashCommandItem[]>;
+  emojiMenuCommand?: Ref<(item: SlashCommandItem) => void>;
   /** AI ghost text 补全请求（步骤 18；未启用时不注入扩展）。 */
   aiGhostRequest?: (params: {
     code: string;
@@ -97,7 +102,7 @@ interface EditorExtensionOptions {
 }
 
 export function createEditorExtensions(options: EditorExtensionOptions) {
-  const { slashMenuRef, slashMenuItems, slashMenuCommand } = options;
+  const { slashMenuRef, slashMenuItems, slashMenuCommand, emojiMenuRef, emojiMenuItems, emojiMenuCommand } = options;
 
   const extensions = [
     StarterKit.configure({
@@ -141,6 +146,16 @@ export function createEditorExtensions(options: EditorExtensionOptions) {
     Frontmatter,
     TableOfContents,
     Emoji,
+    // Emoji 自动补全：宿主提供菜单 refs 时才注册（测试构造可省略）。
+    ...(emojiMenuRef
+      ? [
+          EmojiSuggestion.configure({
+            emojiMenuRef,
+            emojiMenuItems,
+            emojiMenuCommand,
+          }),
+        ]
+      : []),
     MarkdownInput,
     MarkdownPaste,
     Superscript,

@@ -75,6 +75,8 @@
       :on-ai-action="onBubbleMenuAiAction"
     />
     <SlashMenu ref="slashMenuRef" :items="slashMenuItems" :command="slashMenuCommand" />
+    <!-- Emoji 自动补全菜单（输入 `:` 触发），与 slash 菜单独立一套状态 -->
+    <SlashMenu ref="emojiMenuRef" :items="emojiMenuItems" :command="emojiMenuCommand" />
     <SearchBar
       ref="searchBarRef"
       :visible="isSearchVisible"
@@ -200,6 +202,9 @@ const searchBarRef = ref<InstanceType<typeof SearchBar> | null>(null);
 const slashMenuRef = ref<SlashMenuController | null>(null);
 const slashMenuItems = ref<SlashCommandItem[]>([]);
 const slashMenuCommand = ref<(item: SlashCommandItem) => void>(() => {});
+const emojiMenuRef = ref<SlashMenuController | null>(null);
+const emojiMenuItems = ref<SlashCommandItem[]>([]);
+const emojiMenuCommand = ref<(item: SlashCommandItem) => void>(() => {});
 useEditorAppearance();
 
 // 当前行高亮开关变化时无需重建编辑器，强制刷新装饰即可。
@@ -347,6 +352,9 @@ function createEditor(content: string) {
     slashMenuRef,
     slashMenuItems,
     slashMenuCommand,
+    emojiMenuRef,
+    emojiMenuItems,
+    emojiMenuCommand,
     aiGhostEnabled: () => aiGhostEnabled.value,
     tabWidth: () => settingsStore.settings.tabWidth,
     lineFocus: () => settingsStore.settings.lineFocus,

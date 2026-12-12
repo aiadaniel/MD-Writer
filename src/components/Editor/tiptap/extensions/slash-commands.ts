@@ -184,20 +184,7 @@ export const slashCommandItems: SlashCommandItem[] = [
         .run();
     },
   },
-  {
-    title: 'Emoji',
-    description: '插入 Emoji 短码占位，例如 :smile:，输入后即时渲染',
-    icon: 'Smile',
-    category: '高级',
-    command: ({ editor, range }) => {
-      editor
-        .chain()
-        .focus()
-        .deleteRange(range)
-        .insertContent({ type: 'emoji', attrs: { shortcode: 'smile' } })
-        .run();
-    },
-  },
+  // Emoji 不再由 slash 菜单插入固定短码：输入 `:` 会弹出表情列表可选（见 emoji-suggestion.ts）。
   {
     title: '缩写',
     description: '插入 *[标签]: 全称 定义行，敲入全称后转为缩写定义块',
