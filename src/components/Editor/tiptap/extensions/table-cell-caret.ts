@@ -1,17 +1,28 @@
 /**
  * 表格空单元格首字符光标修复（WebKit / WKWebView）
  *
- * 现象：空表格单元格（`<td><p><br></p></td>`）内敲入第一个字符后，WebKit
- * 有时把光标绘制在字符之前——模型选区与 DOM 选区对象其实都正确，只是
- * 绘制滞后错位。ProseMirror 自带的 brKludge 兜底（prosemirror-view
- * #1092）只覆盖「光标紧跟 BR 或 \n」的场景，而首字符输入恰好把 BR 替换
- * 掉，落空。
+ * 现象：空表格单元格（`<td><p><br class="ProseMirror-trailingBreak"></p></td>`）
+ * 内敲入第一个字符后，WebKit 把光标绘制在字符之前；输入第二个字符后恢复正常。
  *
- * 修复：检测到「表格单元格内段落由空变非空、且光标落在文本末尾」后，
- * 下一帧强制重置 DOM 选区（removeAllRanges + addRange），逼浏览器按
- * 模型位置重新绘制光标。Chromium 下选区本来就正确，该重置是无害空操作。
+ * 根因有两层，修复必须同时覆盖：
+ *   1. 空段落的 trailingBreak BR 被首字符替换时，WKWebView 可能把 DOM 选区
+ *      留在元素节点偏移（`<p>` @1）甚至文本起点，而不是文本节点末尾。
+ *      ProseMirror 的 setSelection 用 isEquivalentPosition 判定两者「等价」，
+ *      于是跳过重设；prosemirror-view 的 brKludge（#1092）只覆盖「光标紧跟
+ *      BR / \n」的场景，首字符恰好把 BR 替换掉，落空该兜底。
+ *   2. 即便 DOM 选区对象正确，WebKit 的 caret 绘制仍可能滞后在替换前的
+ *      旧位置（#1092 描述的 "cursor visually lags behind its reported
+ *      position"）。此时把选区重设到同一位置是 no-op，绘制不会刷新。
  *
- * 纯函数 detectEmptyCellFirstChar 单独导出，便于单测覆盖判定分支。
+ * 修复：检测到「单元格内段落由空变非空、光标落在文本末尾」后，
+ *   - 先把 DOM 选区整体清空（removeAllRanges），丢弃滞后的 caret 状态；
+ *   - 下一帧把选区重设到**文本节点内部末尾**（不是 domAtPos 的元素节点偏移），
+ *     既纠正可能错误的选区，也迫使浏览器按新位置重画光标。
+ *
+ * Chromium 下选区本来就正确，该过程是无害的短暂空选区 + 重设。
+ *
+ * 纯函数 detectEmptyCellFirstChar / resolveCaretDomPosition 单独导出，
+ * 便于单测覆盖判定分支。
  */
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
@@ -71,18 +82,48 @@ export function detectEmptyCellFirstChar(
   return node.type.name === para.type.name && node.content.size === 0;
 }
 
-/** 强制按模型选区重置 DOM 选区，逼浏览器重画光标。 */
-function forceDomSelection(view: EditorView): void {
+export interface DomCaretPosition {
+  node: Node;
+  offset: number;
+}
+
+/**
+ * 求「模型光标位置」对应的 DOM 光标位置，且必须是**文本节点内部**的偏移。
+ *
+ * view.domAtPos(pos) 用的是 domFromPos(pos, 0)，对文本块末尾返回
+ * `{ node: 块元素, offset: childIndex }`——这正是浏览器输入首字符后
+ * 遗留的 DOM 选区位置，重设到它是 no-op。这里改落到前一个文本节点末尾，
+ * 与 prosemirror-view 自身 setSelection(side=-1) 的行为一致。
+ */
+export function resolveCaretDomPosition(view: EditorView): DomCaretPosition | null {
   const sel = view.state.selection;
-  if (!sel.empty || sel.from < 1) return;
+  if (!sel.empty || sel.from < 1) return null;
   const { node, offset } = view.domAtPos(sel.from);
-  if (!node) return;
-  const domSel = view.root.getSelection();
+  if (node.nodeType === 1 && offset > 0) {
+    const prev = node.childNodes[offset - 1];
+    if (prev && prev.nodeType === 3) {
+      return { node: prev, offset: prev.nodeValue?.length ?? 0 };
+    }
+  }
+  return { node, offset };
+}
+
+/** 取宿主文档的真实 Selection（view.root 可能是 ShadowRoot，TS lib 未声明 getSelection）。 */
+function getDomSelection(view: EditorView): Selection | null {
+  const root = view.root as Document;
+  return typeof root.getSelection === 'function' ? root.getSelection() : null;
+}
+
+/** 把 DOM 选区强制重设到文本节点内部，逼浏览器重画光标。 */
+function forceDomSelection(view: EditorView): void {
+  const pos = resolveCaretDomPosition(view);
+  if (!pos) return;
+  const domSel = getDomSelection(view);
   if (!domSel) return;
-  domSel.removeAllRanges();
-  const range = document.createRange();
-  range.setStart(node, offset);
+  const range = (view.dom.ownerDocument ?? document).createRange();
+  range.setStart(pos.node, pos.offset);
   range.collapse(true);
+  domSel.removeAllRanges();
   domSel.addRange(range);
 }
 
@@ -99,8 +140,6 @@ export const TableCellCaretFix = Extension.create({
             update(view: EditorView, prevState: EditorState) {
               if (view.state.doc.eq(prevDoc)) return;
               prevDoc = view.state.doc;
-              // IME 组合期间选区由组合引擎管理，不介入
-              if (view.composing) return;
               if (
                 !detectEmptyCellFirstChar(
                   prevState.doc,
@@ -109,10 +148,24 @@ export const TableCellCaretFix = Extension.create({
                 )
               )
                 return;
-              // 下一帧重置 DOM 选区：此时 ProseMirror 的 DOM 同步已完成
+
+              // 下一帧：先清空 DOM 选区丢弃滞后的 caret 绘制状态，
+              // 再下一帧重设到文本节点内部。分帧避免被浏览器合并成 no-op。
               requestAnimationFrame(() => {
                 if (view.isDestroyed) return;
-                forceDomSelection(view);
+                // IME 组合未结束时选区由组合引擎管理，顺延一帧再介入
+                if (view.composing) {
+                  requestAnimationFrame(() => {
+                    if (!view.isDestroyed) forceDomSelection(view);
+                  });
+                  return;
+                }
+                const domSel = getDomSelection(view);
+                domSel?.removeAllRanges();
+                requestAnimationFrame(() => {
+                  if (view.isDestroyed) return;
+                  forceDomSelection(view);
+                });
               });
             },
             destroy() {
