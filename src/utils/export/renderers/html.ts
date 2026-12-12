@@ -201,10 +201,18 @@ async function renderListItemBody(
 function renderTableCell(cell: {
   kind: 'tableHeader' | 'tableCell';
   blocks: ExportBlock[];
+  colspan?: number;
+  rowspan?: number;
+  covered?: boolean;
 }): string {
+  // 覆盖格：合并区域已并入起始格，导出时跳过 DOM
+  if (cell.covered) return '';
   const tag = cell.kind === 'tableHeader' ? 'th' : 'td';
   const body = cell.blocks.map((block) => renderBlockSync(block)).join('');
-  return `<${tag} class="ml-export-table-cell">${body}</${tag}>`;
+  const attrs: string[] = [];
+  if (cell.colspan && cell.colspan > 1) attrs.push(` colspan="${cell.colspan}"`);
+  if (cell.rowspan && cell.rowspan > 1) attrs.push(` rowspan="${cell.rowspan}"`);
+  return `<${tag}${attrs.length ? attrs.join('') : ''} class="ml-export-table-cell">${body}</${tag}>`;
 }
 
 function renderBlockSync(block: ExportBlock): string {

@@ -29,6 +29,12 @@ import {
   clearTableWidths,
   nextCellWidth,
 } from './plugins/table-width';
+import {
+  beginTableMerge,
+  clearTableMerge,
+  nextCellMerge,
+  nextTableRow,
+} from './plugins/table-merge';
 
 // ── markdown-it 实例 ───────────────────────────────────────────
 
@@ -230,10 +236,12 @@ function getTokenHandlers(schema: Schema): Record<string, TokenHandler> {
 
   handlers.table_open = (state) => {
     beginTableWidths(state);
+    beginTableMerge(state);
     state.openNode(schema.nodes.table);
   };
   handlers.table_close = (state) => {
     clearTableWidths(state);
+    clearTableMerge(state);
     state.closeNode();
   };
 
@@ -243,6 +251,7 @@ function getTokenHandlers(schema: Schema): Record<string, TokenHandler> {
   handlers.tbody_close = () => {};
 
   handlers.tr_open = (state) => {
+    nextTableRow(state);
     state.openNode(schema.nodes.tableRow);
   };
   handlers.tr_close = (state) => {
@@ -254,8 +263,17 @@ function getTokenHandlers(schema: Schema): Record<string, TokenHandler> {
     return width ? { ...cellAlignAttrs(token), colwidth: width } : cellAlignAttrs(token);
   };
 
+  const cellMergeAttrs = (state: MarkdownParseState): Record<string, unknown> => {
+    const merge = nextCellMerge(state);
+    if (!merge) return {};
+    return { colspan: merge.colspan, rowspan: merge.rowspan };
+  };
+
   handlers.th_open = (state, token) => {
-    state.openNode(schema.nodes.tableHeader, cellWidthAttrs(state, token));
+    state.openNode(
+      schema.nodes.tableHeader,
+      { ...cellWidthAttrs(state, token), ...cellMergeAttrs(state) },
+    );
     state.openNode(schema.nodes.paragraph);
   };
   handlers.th_close = (state) => {
@@ -264,7 +282,10 @@ function getTokenHandlers(schema: Schema): Record<string, TokenHandler> {
   };
 
   handlers.td_open = (state, token) => {
-    state.openNode(schema.nodes.tableCell, cellWidthAttrs(state, token));
+    state.openNode(
+      schema.nodes.tableCell,
+      { ...cellWidthAttrs(state, token), ...cellMergeAttrs(state) },
+    );
     state.openNode(schema.nodes.paragraph);
   };
   handlers.td_close = (state) => {

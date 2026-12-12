@@ -94,6 +94,12 @@ export interface ExportTableRow {
 export interface ExportTableCell {
   kind: 'tableHeader' | 'tableCell';
   blocks: ExportBlock[];
+  /** 合并起始格跨列数（1 = 无合并） */
+  colspan?: number;
+  /** 合并起始格跨行数（1 = 无合并） */
+  rowspan?: number;
+  /** 被合并区域覆盖的单元格（导出时跳过 DOM） */
+  covered?: boolean;
 }
 
 export interface ExportMathBlock {

@@ -172,7 +172,12 @@ export function createMarkdownCompatSchema(): Schema {
         content: 'block+',
         tableRole: 'header_cell',
         isolating: true,
-        attrs: { align: { default: null }, colwidth: { default: null } },
+        attrs: {
+          align: { default: null },
+          colwidth: { default: null },
+          colspan: { default: 1 },
+          rowspan: { default: 1 },
+        },
         parseDOM: [{ tag: 'th' }],
         toDOM: (node: PMNode) => [
           'th',
@@ -184,7 +189,12 @@ export function createMarkdownCompatSchema(): Schema {
         content: 'block+',
         tableRole: 'cell',
         isolating: true,
-        attrs: { align: { default: null }, colwidth: { default: null } },
+        attrs: {
+          align: { default: null },
+          colwidth: { default: null },
+          colspan: { default: 1 },
+          rowspan: { default: 1 },
+        },
         parseDOM: [{ tag: 'td' }],
         toDOM: (node: PMNode) => [
           'td',

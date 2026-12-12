@@ -26,6 +26,7 @@ describe('markdown syntax plugin registry', () => {
       'abbreviation',
       'toc',
       'tableWidth',
+      'tableMerge',
       'emoji',
     ]);
   });
@@ -38,6 +39,7 @@ describe('markdown syntax plugin registry', () => {
       'abbreviation',
       'toc',
       'tableWidth',
+      'tableMerge',
     ]);
     expect(getPluginFenceHandlers(schema)).toHaveLength(1);
     expect(getPluginTokenInterceptors(schema)).toHaveLength(4);

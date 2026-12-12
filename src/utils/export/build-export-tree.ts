@@ -245,23 +245,51 @@ function buildListItems(node: PMNode, usedHeadingIds: Set<string>): ExportListIt
 function buildTableRows(node: PMNode, usedHeadingIds: Set<string>): ExportTableRow[] {
   const rows: ExportTableRow[] = [];
 
+  // 合并后文档中覆盖格已删除（行变短），导出前按 rowspan/colspan 展开为
+  // 矩形网格：覆盖槽位补 covered 占位格，html/wechat 渲染时跳过，docx 用
+  // vMerge continue 拼接。
+  const rowNodes: PMNode[] = [];
   node.forEach((rowNode) => {
-    if (rowNode.type.name !== 'tableRow') {
-      return;
+    if (rowNode.type.name === 'tableRow') rowNodes.push(rowNode);
+  });
+  if (rowNodes.length === 0) return rows;
+
+  const colspanOf = (cell: PMNode) => (cell.attrs.colspan ?? 1) as number;
+  const rowspanOf = (cell: PMNode) => (cell.attrs.rowspan ?? 1) as number;
+  let width = 0;
+  rowNodes[0].forEach((cell) => { width += colspanOf(cell); });
+
+  const pending: Array<{ untilRow: number; from: number; to: number }> = [];
+  rowNodes.forEach((rowNode, r) => {
+    const coveredSlots = new Set<number>();
+    for (const p of pending) {
+      if (r > p.untilRow) continue;
+      for (let c = p.from; c < p.to; c += 1) coveredSlots.add(c);
     }
-
     const cells: ExportTableCell[] = [];
+    let c = 0;
     rowNode.forEach((cellNode) => {
-      if (cellNode.type.name !== 'tableHeader' && cellNode.type.name !== 'tableCell') {
-        return;
+      while (c < width && coveredSlots.has(c)) {
+        cells.push({ kind: 'tableCell', blocks: [], covered: true });
+        c += 1;
       }
-
+      if (c >= width) return;
       cells.push({
         kind: cellNode.type.name,
         blocks: buildBlocks(cellNode, usedHeadingIds),
+        colspan: colspanOf(cellNode) > 1 ? colspanOf(cellNode) : undefined,
+        rowspan: rowspanOf(cellNode) > 1 ? rowspanOf(cellNode) : undefined,
       });
+      if (rowspanOf(cellNode) > 1) {
+        pending.push({ untilRow: r + rowspanOf(cellNode) - 1, from: c, to: c + colspanOf(cellNode) });
+      }
+      c += colspanOf(cellNode);
     });
-
+    // 尾部覆盖槽位
+    while (c < width) {
+      cells.push({ kind: 'tableCell', blocks: [], covered: true });
+      c += 1;
+    }
     rows.push({ kind: 'tableRow', cells });
   });
 

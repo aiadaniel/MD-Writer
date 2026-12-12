@@ -254,7 +254,16 @@ class DocxBuilder {
         const cells = row.cells
           .map((cell) => {
             const content = cell.blocks.map((block) => `<w:p>${this.inlinesFromBlock(block)}</w:p>`).join('');
-            return `<w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>${content || '<w:p/>'}</w:tc>`;
+            // 合并属性：colspan → gridSpan；rowspan → vMerge restart / covered → vMerge continue
+            const span = cell.colspan && cell.colspan > 1 ? cell.colspan : 1;
+            const tcPr: string[] = [`<w:tcW w:w="4680" w:type="dxa"/>`];
+            if (span > 1) tcPr.push(`<w:gridSpan w:val="${span}"/>`);
+            if (cell.rowspan && cell.rowspan > 1 && !cell.covered) {
+              tcPr.push('<w:vMerge w:val="restart"/>');
+            } else if (cell.covered) {
+              tcPr.push('<w:vMerge/>');
+            }
+            return `<w:tc><w:tcPr>${tcPr.join('')}</w:tcPr>${content || '<w:p/>'}</w:tc>`;
           })
           .join('');
         return `<w:tr>${cells}</w:tr>`;

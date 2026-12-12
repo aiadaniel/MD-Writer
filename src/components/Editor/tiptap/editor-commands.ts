@@ -1,4 +1,5 @@
 import type { Editor as TiptapEditor } from '@tiptap/vue-3';
+import type { Node as PMNode } from '@tiptap/pm/model';
 import { collapseAllHeadings, expandAllHeadings } from './extensions/heading-fold';
 
 export interface BubbleMenuActionData {
@@ -143,6 +144,246 @@ function setColumnAlign(editor: TiptapEditor, align: ColumnAlign): boolean {
   return true;
 }
 
+/** 选区覆盖的单元格矩形（相对表格的行列范围 + 单元格在 doc 中的位置）。 */
+interface CellRect {
+  tableStart: number;
+  tableDepth: number;
+  rowStart: number;
+  colStart: number;
+  rowEnd: number;
+  colEnd: number;
+}
+
+/** 计算选区覆盖的单元格矩形；不在表格内或未选中多格时返回 null。 */
+function selectedCellRect(editor: TiptapEditor): CellRect | null {
+  const { state } = editor;
+  const { empty } = state.selection;
+  if (empty) return null;
+
+  // CellSelection（鼠标拖选单元格）的 from/to 只覆盖首格内容，每格一个 range；
+  // TextSelection 是单 range 覆盖整段。两种选区统一按 ranges 求并集。
+  const ranges = state.selection.ranges;
+
+  // SelectionRange 直接携带 ResolvedPos（$from/$to），无需再 resolve
+  const $from = ranges[0].$from;
+  let tableDepth = -1;
+  for (let d = $from.depth; d > 0; d--) {
+    if ($from.node(d).type.name === 'table') {
+      tableDepth = d;
+      break;
+    }
+  }
+  if (tableDepth < 0) return null;
+
+  const tableStart = $from.before(tableDepth);
+  const tableNode = $from.node(tableDepth);
+
+  let rowStart = Infinity;
+  let rowEnd = -Infinity;
+  let colStart = Infinity;
+  let colEnd = -Infinity;
+
+  // 遍历表格所有行/单元格，收集与任意选区 range 相交的格子行列范围
+  let rowIndex = 0;
+  let rowOffset = 0;
+  tableNode.forEach((rowNode) => {
+    let colOffset = 0;
+    let colIdx = 0;
+    rowNode.forEach((cellNode) => {
+      const cellStart = tableStart + 1 + rowOffset + 1 + colOffset;
+      const cellEnd = cellStart + cellNode.nodeSize;
+      for (const range of ranges) {
+        if (cellStart < range.$to.pos && cellEnd > range.$from.pos) {
+          rowStart = Math.min(rowStart, rowIndex);
+          rowEnd = Math.max(rowEnd, rowIndex);
+          colStart = Math.min(colStart, colIdx);
+          colEnd = Math.max(colEnd, colIdx);
+          break;
+        }
+      }
+      colOffset += cellNode.nodeSize;
+      colIdx += 1;
+    });
+    rowOffset += rowNode.nodeSize;
+    rowIndex += 1;
+  });
+
+  if (rowStart > rowEnd || colStart > colEnd) return null;
+  return { tableStart, tableDepth, rowStart, colStart, rowEnd, colEnd };
+}
+
+/**
+ * 合并选区覆盖的矩形单元格。
+ *
+ * 与 prosemirror-tables 官方 mergeCells 一致：被覆盖格**直接从文档中删除**，
+ * 起始格 (rowStart, colStart) 设 colspan/rowspan。ProseMirror 表格渲染依赖
+ * rowspan 自然跨行，矩形网格由 TableMap 维护；保留 covered 节点会被
+ * tableEditing 的 fixTables 判定为畸形表格并改写文档。
+ *
+ * 实现：先在原 doc 上构建整张新表格节点，再用一次 replaceWith 整体替换，
+ * 避免边改边算位置导致偏移。
+ */
+function mergeSelectedCells(editor: TiptapEditor): boolean {
+  const rect = selectedCellRect(editor);
+  if (!rect) return false;
+
+  const { state } = editor;
+  const { tableStart, rowStart, colStart, rowEnd, colEnd } = rect;
+  const colspan = colEnd - colStart + 1;
+  const rowspan = rowEnd - rowStart + 1;
+
+  // tableStart 是表格之前的位置，+1 后 resolve 才落在表格节点本身
+  const tableNode = state.doc.resolve(tableStart + 1).node();
+  if (!tableNode || tableNode.type.name !== 'table') return false;
+
+  // 1) 收集区域内各格文本（按行序），用于拼接进起始格
+  const cellTexts: string[] = [];
+  let r = 0;
+  tableNode.forEach((rowNode) => {
+    let c = 0;
+    rowNode.forEach((cellNode) => {
+      if (r >= rowStart && r <= rowEnd && c >= colStart && c <= colEnd) {
+        cellTexts.push(cellNode.textContent);
+      }
+      c += 1;
+    });
+    r += 1;
+  });
+  const mergedText = cellTexts.filter((t) => t.trim().length > 0).join(' ');
+
+  // 2) 构建新表格：起始格带 colspan/rowspan + 合并文本；区域内其它格删除；
+  //    区域外原样保留
+  const newRows: PMNode[] = [];
+  r = 0;
+  tableNode.forEach((rowNode) => {
+    const newCells: PMNode[] = [];
+    let c = 0;
+    rowNode.forEach((cellNode) => {
+      const inRect = r >= rowStart && r <= rowEnd && c >= colStart && c <= colEnd;
+      if (inRect && r === rowStart && c === colStart) {
+        newCells.push(
+          cellNode.type.create(
+            { ...cellNode.attrs, colspan, rowspan },
+            mergedText
+              ? [state.schema.nodes.paragraph.create(null, [state.schema.text(mergedText)])]
+              : [state.schema.nodes.paragraph.create()],
+          ),
+        );
+      } else if (!inRect) {
+        // 区域内非起始格：删除（不写入 newCells）
+        newCells.push(cellNode);
+      }
+      c += 1;
+    });
+    newRows.push(rowNode.type.create(rowNode.attrs, newCells));
+    r += 1;
+  });
+
+  const newTable = tableNode.type.create(tableNode.attrs, newRows);
+  const tr = state.tr.replaceWith(
+    tableStart,
+    tableStart + tableNode.nodeSize,
+    newTable,
+  );
+
+  if (!tr.docChanged) return false;
+  editor.view.dispatch(tr);
+  return true;
+}
+
+/**
+ * 拆分光标所在的合并单元格。
+ *
+ * 起始格 colspan/rowspan 归 1；因合并时被删除的覆盖格需要**重新插回**文档
+ * （否则行变短、TableMap 错位）：colspan 补 (cs-1) 个同排空格，rowspan 在
+ * 下方各行的同列位置补空格。拆分后各覆盖格为空。
+ */
+function splitMergedCell(editor: TiptapEditor): boolean {
+  const { state } = editor;
+  const { $from } = state.selection;
+
+  let tableDepth = -1;
+  for (let d = $from.depth; d > 0; d--) {
+    if ($from.node(d).type.name === 'table') {
+      tableDepth = d;
+      break;
+    }
+  }
+  if (tableDepth < 0 || $from.depth < tableDepth + 2) return false;
+
+  const tableStart = $from.before(tableDepth);
+  const tableNode = $from.node(tableDepth);
+  const cellDepth = tableDepth + 2;
+  const cellNode = $from.node(cellDepth);
+  if (!cellNode || (cellNode.type.name !== 'tableCell' && cellNode.type.name !== 'tableHeader')) {
+    return false;
+  }
+
+  const colspan = cellNode.attrs.colspan ?? 1;
+  const rowspan = cellNode.attrs.rowspan ?? 1;
+  if (colspan <= 1 && rowspan <= 1) return false; // 未合并
+
+  // 定位起始格的（行, 逻辑列）。逻辑列按各格 colspan 累加（合并后行变短，
+  // 物理索引不再等于逻辑列）。
+  let startRow = -1;
+  let startCol = -1;
+  for (let ri = 0; ri < tableNode.childCount && startRow < 0; ri += 1) {
+    const rowNode = tableNode.child(ri);
+    let col = 0;
+    for (let ci = 0; ci < rowNode.childCount; ci += 1) {
+      const cell = rowNode.child(ci);
+      if (cell === cellNode) {
+        startRow = ri;
+        startCol = col;
+        break;
+      }
+      col += cell.attrs.colspan ?? 1;
+    }
+  }
+  if (startRow < 0) return false;
+
+  // 覆盖格类型：起始格所在行（表头行）用 th，其余用 td
+  const emptyCellType =
+    cellNode.type.name === 'tableHeader' && startRow === 0
+      ? state.schema.nodes.tableHeader
+      : state.schema.nodes.tableCell;
+  const emptyCell = () =>
+    emptyCellType.create(null, [state.schema.nodes.paragraph.create()]);
+
+  // 重建整张表：区域内起始列插入空覆盖格，起始格属性归 1
+  const newRows: PMNode[] = [];
+  for (let r = 0; r < tableNode.childCount; r += 1) {
+    const rowNode = tableNode.child(r);
+    const newCells: PMNode[] = [];
+    let col = 0;
+    const inRegion = r >= startRow && r < startRow + rowspan;
+    for (let c = 0; c < rowNode.childCount; c += 1) {
+      const cell = rowNode.child(c);
+      if (inRegion && col === startCol && cell === cellNode) {
+        newCells.push(
+          cell.type.create({ ...cell.attrs, colspan: 1, rowspan: 1 }),
+        );
+        for (let k = 1; k < colspan; k += 1) newCells.push(emptyCell());
+      } else {
+        if (inRegion && col === startCol) newCells.push(emptyCell());
+        newCells.push(cell);
+      }
+      col += cell.attrs.colspan ?? 1;
+    }
+    newRows.push(rowNode.type.create(rowNode.attrs, newCells));
+  }
+
+  const newTable = tableNode.type.create(tableNode.attrs, newRows);
+  const tr = state.tr.replaceWith(
+    tableStart,
+    tableStart + tableNode.nodeSize,
+    newTable,
+  );
+  if (!tr.docChanged) return false;
+  editor.view.dispatch(tr);
+  return true;
+}
+
 export function runBubbleMenuAction(
   editor: TiptapEditor | null,
   type: string,
@@ -230,6 +471,13 @@ export function runBubbleMenuAction(
     case 'table.setColumnAlign.none':
       setColumnAlign(editor, null);
       break;
+    // ── 单元格合并 / 拆分 ──
+    case 'table.mergeCells':
+      mergeSelectedCells(editor);
+      break;
+    case 'table.splitCell':
+      splitMergedCell(editor);
+      break;
   }
 }
 
@@ -261,6 +509,21 @@ export function canRunTableCommand(editor: TiptapEditor | null, commandId: strin
     case 'table.setColumnAlign.right':
     case 'table.setColumnAlign.none':
       return isInTableCell(editor);
+    case 'table.mergeCells':
+      return !!selectedCellRect(editor);
+    case 'table.splitCell': {
+      if (!isInTableCell(editor)) return false;
+      const { $from } = editor.state.selection;
+      for (let d = $from.depth; d > 0; d--) {
+        const name = $from.node(d).type.name;
+        if (name === 'tableCell' || name === 'tableHeader') {
+          const colspan = $from.node(d).attrs.colspan ?? 1;
+          const rowspan = $from.node(d).attrs.rowspan ?? 1;
+          return colspan > 1 || rowspan > 1;
+        }
+      }
+      return false;
+    }
     default:
       return false;
   }

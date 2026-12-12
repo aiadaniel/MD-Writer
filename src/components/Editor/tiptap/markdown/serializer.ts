@@ -7,6 +7,7 @@
 import type { Node as PMNode, Mark, Fragment as PMFragment } from '@tiptap/pm/model';
 import { getPluginNodeSerializers } from './plugins';
 import { tableWidthComment } from './plugins/table-width';
+import { tableMergeComment } from './plugins/table-merge';
 
 // ── 序列化状态 ────────────────────────────────────���─────────────
 
@@ -356,29 +357,68 @@ const nodeSerializers: Record<string, NodeSerializer> = {
     const widthComment = tableWidthComment([firstRowCells]);
     if (widthComment) state.writeLine(widthComment.trimEnd());
 
-    // 收集列数
-    const colCount = rows[0].childCount;
+    // 合并后文档中覆盖格已被删除（行变短），序列化时按 rowspan/colspan
+    // 展开为标准 GFM 矩形网格：覆盖槽位输出空单元格，合并信息由前置
+    // 注释记录。其它编辑器看到的是普通矩形表格。
+    const colspanOf = (cell: PMNode) => (cell.attrs.colspan ?? 1) as number;
+    const rowspanOf = (cell: PMNode) => (cell.attrs.rowspan ?? 1) as number;
+    let width = 0;
+    rows[0].forEach((cell) => { width += colspanOf(cell); });
+
+    interface Slot { cell: PMNode | null; covered: boolean }
+    const grid: Slot[][] = [];
+    const pending: Array<{ untilRow: number; from: number; to: number }> = [];
+    for (let r = 0; r < rows.length; r += 1) {
+      const slots: Slot[] = Array.from({ length: width }, () => ({ cell: null, covered: false }));
+      for (const p of pending) {
+        if (r > p.untilRow) continue;
+        for (let c = p.from; c < p.to; c += 1) slots[c] = { cell: null, covered: true };
+      }
+      let c = 0;
+      rows[r].forEach((cell) => {
+        while (c < width && (slots[c].cell !== null || slots[c].covered)) c += 1;
+        if (c >= width) return;
+        slots[c] = { cell, covered: false };
+        if (rowspanOf(cell) > 1) {
+          pending.push({ untilRow: r + rowspanOf(cell) - 1, from: c, to: c + colspanOf(cell) });
+        }
+        c += colspanOf(cell);
+      });
+      grid.push(slots);
+    }
+
+    // 合并占位注释：收集所有 colspan>1 / rowspan>1 的起始格（网格坐标）
+    const mergeRows: Array<Array<{ colspan?: unknown; rowspan?: unknown }>> = [];
+    grid.forEach((slots) => {
+      const cells: Array<{ colspan?: unknown; rowspan?: unknown }> = [];
+      slots.forEach((slot) => {
+        if (slot.cell) cells.push({ colspan: slot.cell.attrs.colspan, rowspan: slot.cell.attrs.rowspan });
+        else cells.push({ colspan: 1, rowspan: 1 });
+      });
+      mergeRows.push(cells);
+    });
+    const mergeComment = tableMergeComment(mergeRows);
+    if (mergeComment) state.writeLine(mergeComment.trimEnd());
 
     // 列对齐是 Markdown 的列级语义，由分隔行 `:---` / `:---:` / `---:` 表达；
     // ProseMirror 无列节点，故存于单元格 align 属性，序列化时读表头行还原。
     const columnAligns: (string | null)[] = [];
-    rows[0].forEach((cell) => columnAligns.push((cell.attrs.align as string) || null));
+    grid[0].forEach((slot) => columnAligns.push((slot.cell?.attrs.align as string) || null));
 
-    // 计算每列最大宽度
-    const colWidths: number[] = Array(colCount).fill(3); // 最小3（分隔行 ---）
-    for (const row of rows) {
-      row.forEach((cell, _offset, colIndex) => {
-        const text = cellToText(cell);
-        colWidths[colIndex] = Math.max(colWidths[colIndex], text.length);
+    // 计算每列最大宽度（覆盖格贡献 0）
+    const colWidths: number[] = Array(width).fill(3);
+    grid.forEach((slots) => {
+      slots.forEach((slot, colIndex) => {
+        if (!slot.cell) return;
+        colWidths[colIndex] = Math.max(colWidths[colIndex], cellToText(slot.cell).length);
       });
-    }
+    });
 
-    // 序列化每行
-    for (let r = 0; r < rows.length; r++) {
-      const row = rows[r];
+    // 序列化每行（覆盖槽位输出空单元格）
+    for (let r = 0; r < grid.length; r += 1) {
       const cells: string[] = [];
-      row.forEach((cell, _offset, colIndex) => {
-        const text = cellToText(cell);
+      grid[r].forEach((slot, colIndex) => {
+        const text = slot.cell ? cellToText(slot.cell) : '';
         cells.push(text.padEnd(colWidths[colIndex]));
       });
       state.writeLine('| ' + cells.join(' | ') + ' |');

@@ -53,9 +53,14 @@ function renderBlock(block: ExportBlock, theme: ReturnType<typeof getExportTheme
           (row) =>
             `<tr>${row.cells
               .map((cell) => {
+                // 覆盖格：合并区域已并入起始格，导出时跳过
+                if (cell.covered) return '';
                 const tag = cell.kind === 'tableHeader' ? 'th' : 'td';
                 const bg = cell.kind === 'tableHeader' ? theme.surfaceMuted : '#ffffff';
-                return `<${tag} style="border:1px solid ${theme.border};padding:8px 10px;background:${bg};text-align:left;vertical-align:top;">${cell.blocks
+                const spanAttrs: string[] = [];
+                if (cell.colspan && cell.colspan > 1) spanAttrs.push(` colspan="${cell.colspan}"`);
+                if (cell.rowspan && cell.rowspan > 1) spanAttrs.push(` rowspan="${cell.rowspan}"`);
+                return `<${tag}${spanAttrs.join('')} style="border:1px solid ${theme.border};padding:8px 10px;background:${bg};text-align:left;vertical-align:top;">${cell.blocks
                   .map((child) => renderBlock(child, theme))
                   .join('')}</${tag}>`;
               })

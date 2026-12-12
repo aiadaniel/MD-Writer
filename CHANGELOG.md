@@ -2,6 +2,16 @@
 
 本文档记录 MD Writer 各版本的变更内容，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/)。
 
+## [未发布]
+
+### 新增
+- **表格单元格合并**：悬浮菜单表格工具条新增「合并 / 拆分」按钮，支持把矩形选区内的
+  单元格合并为 colspan / rowspan，并可拆分。合并信息以 `<!-- md-writer-merge: ... -->`
+  前置注释往返保真（同列宽做法），标准 GFM 表格正文不变，**不影响其它 Markdown
+  编辑器的表格显示**；ProseMirror 侧与官方 mergeCells 一致，起始格带 colspan /
+  rowspan，被覆盖格从文档删除（行变短，渲染由 rowspan 自然跨行）。
+  HTML / 微信 / Word 导出同步输出 `colspan` / `rowspan`。
+
 ## [v2.4.0]
 
 > 大版本集中交付：多标签页管理、跨文件全文搜索、文件树拖拽、[TOC]/Emoji/表格列宽语法，

@@ -12,6 +12,7 @@ import { wikilinkMarkdownPlugin } from './wikilink';
 import { abbreviationMarkdownPlugin } from './abbr';
 import { tocMarkdownPlugin } from './toc';
 import { tableWidthMarkdownPlugin } from './table-width';
+import { tableMergeMarkdownPlugin } from './table-merge';
 import { emojiMarkdownPlugin } from './emoji';
 
 export interface PreprocessContext {
@@ -68,6 +69,7 @@ export const markdownSyntaxPlugins = [
   abbreviationMarkdownPlugin,
   tocMarkdownPlugin,
   tableWidthMarkdownPlugin,
+  tableMergeMarkdownPlugin,
   emojiMarkdownPlugin,
 ] satisfies MarkdownSyntaxPlugin[];
 

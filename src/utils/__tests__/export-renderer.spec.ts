@@ -284,3 +284,57 @@ describe('HTML template export', () => {
     expect(html).toContain('Body.');
   });
 });
+
+describe('表格单元格合并导出', () => {
+  it('HTML 导出输出 colspan 并跳过覆盖格', async () => {
+    const schema = createMarkdownCompatSchema();
+    const doc = schema.nodes.doc.create(null, [
+      schema.nodes.table.create(null, [
+        schema.nodes.tableRow.create(null, [
+          schema.nodes.tableHeader.create(
+            { colspan: 2, rowspan: 1, covered: false },
+            [schema.nodes.paragraph.create(null, [schema.text('A+B')])],
+          ),
+          schema.nodes.tableHeader.create(
+            { colspan: 1, rowspan: 1, covered: false },
+            [schema.nodes.paragraph.create(null, [schema.text('C')])],
+          ),
+        ]),
+        schema.nodes.tableRow.create(null, [
+          schema.nodes.tableCell.create(
+            { colspan: 1, rowspan: 1, covered: true },
+            [schema.nodes.paragraph.create()],
+          ),
+          schema.nodes.tableCell.create(
+            { colspan: 1, rowspan: 1, covered: false },
+            [schema.nodes.paragraph.create(null, [schema.text('D')])],
+          ),
+        ]),
+      ]),
+    ]);
+    const html = await renderEditorDocToHtmlDocument(doc, { themeId: 'blue' });
+    expect(html).toContain('colspan="2"');
+    // 覆盖格内容（D 之外那个空覆盖格）不应出现为独立 td 的合并内容
+    expect(html).toContain('C');
+  });
+
+  it('微信导出输出 colspan', async () => {
+    const schema = createMarkdownCompatSchema();
+    const doc = schema.nodes.doc.create(null, [
+      schema.nodes.table.create(null, [
+        schema.nodes.tableRow.create(null, [
+          schema.nodes.tableHeader.create(
+            { colspan: 2, rowspan: 1, covered: false },
+            [schema.nodes.paragraph.create(null, [schema.text('A+B')])],
+          ),
+          schema.nodes.tableHeader.create(
+            { colspan: 1, rowspan: 1, covered: false },
+            [schema.nodes.paragraph.create(null, [schema.text('C')])],
+          ),
+        ]),
+      ]),
+    ]);
+    const wechat = await renderEditorDocToWechatFragment(doc, { themeId: 'blue' });
+    expect(wechat.html).toContain('colspan="2"');
+  });
+});

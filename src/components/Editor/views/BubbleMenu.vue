@@ -189,6 +189,23 @@
       >
         清齐
       </button>
+      <div class="bubble-menu-divider"></div>
+      <button
+        class="bubble-menu-btn"
+        title="合并选中的单元格"
+        :disabled="!can('table.mergeCells')"
+        @click="exec('table.mergeCells')"
+      >
+        合并
+      </button>
+      <button
+        class="bubble-menu-btn"
+        title="拆分当前合并单元格"
+        :disabled="!can('table.splitCell')"
+        @click="exec('table.splitCell')"
+      >
+        拆分
+      </button>
     </div>
 
     <!-- 链接输入区 -->
