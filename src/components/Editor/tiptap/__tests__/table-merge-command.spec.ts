@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
-import { Editor, Node } from '@tiptap/core';
+import { Node } from '@tiptap/core';
+import { Editor } from '@tiptap/vue-3';
 import { CellSelection } from '@tiptap/pm/tables';
 import { TextSelection } from '@tiptap/pm/state';
 import type { Node as PMNode } from '@tiptap/pm/model';
@@ -21,7 +22,7 @@ const Doc = Node.create({
 const Text = Node.create({
   name: 'text',
   group: 'inline',
-  parseHTML: [{ tag: 'span' }],
+  parseHTML: () => [{ tag: 'span' }],
   renderHTML: () => ['span', 0],
 });
 
@@ -29,7 +30,7 @@ const Paragraph = Node.create({
   name: 'paragraph',
   group: 'block',
   content: 'inline*',
-  parseHTML: [{ tag: 'p' }],
+  parseHTML: () => [{ tag: 'p' }],
   renderHTML: () => ['p', 0],
 });
 
@@ -143,7 +144,6 @@ describe('表格合并命令（真实编辑器）', () => {
     runBubbleMenuAction(editor, 'table.mergeCells');
 
     // 光标移回起始格内容末尾再拆分
-    const startCell = editor.state.doc.firstChild!.firstChild!.firstChild!;
     const startPos = 2 + 1 + 1; // 进入起始格段落内容
     editor.view.dispatch(
       editor.state.tr.setSelection(TextSelection.create(editor.state.doc, startPos, startPos)),

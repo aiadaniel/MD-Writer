@@ -275,7 +275,7 @@ function buildTableRows(node: PMNode, usedHeadingIds: Set<string>): ExportTableR
       }
       if (c >= width) return;
       cells.push({
-        kind: cellNode.type.name,
+        kind: cellNode.type.name as 'tableCell' | 'tableHeader',
         blocks: buildBlocks(cellNode, usedHeadingIds),
         colspan: colspanOf(cellNode) > 1 ? colspanOf(cellNode) : undefined,
         rowspan: rowspanOf(cellNode) > 1 ? rowspanOf(cellNode) : undefined,
