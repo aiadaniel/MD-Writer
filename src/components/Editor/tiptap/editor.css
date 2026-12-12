@@ -606,8 +606,9 @@ html.dark .tiptap-editor pre code {
   opacity: 0.65;
 }
 
-.tiptap-editor table.resize-cursor,
-.tiptap-editor table.resize-cursor * {
+/* 列宽拖拽中：resize-cursor 类由列宽插件加在编辑器根节点上（不是 table 上） */
+.tiptap-editor.resize-cursor table,
+.tiptap-editor.resize-cursor table * {
   cursor: col-resize !important;
 }
 
@@ -665,6 +666,14 @@ html.dark .tiptap-editor pre code {
 
 .tiptap-editor .tableWrapper:hover {
   border-color: color-mix(in srgb, var(--border-color) 40%, var(--text-color) 60%);
+}
+
+/* 列宽固定后（table 带内联 style="width: …"），外框跟随表格实际宽度收缩；
+   普通表格（仅 min-width）保持全宽。宽表格出横向滚动而不是被裁切。 */
+.tiptap-editor .tableWrapper:has(> table[style^="width:"]) {
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 /* 表格选中状态 */
