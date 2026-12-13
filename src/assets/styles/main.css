@@ -420,3 +420,32 @@ html.dark .hljs-meta html.dark .hljs-string {
   opacity: 0.45;
   pointer-events: none;
 }
+
+/* ── 工具栏悬停提示（TIP）───────────────────────────────────
+ * 自绘气泡而非原生 title：WebKit 原生提示约 1 秒才出现且不可配置。
+ * 定位由 useHoverTooltip 计算（fixed 坐标），这里只管外观。
+ */
+.toolbar-tooltip {
+  position: fixed;
+  z-index: 2000;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 320px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background-color: rgba(24, 24, 27, 0.94);
+  color: #f4f4f5;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  opacity: 0;
+  transition: opacity 0.08s ease;
+}
+
+.toolbar-tooltip-shortcut {
+  color: rgba(244, 244, 245, 0.62);
+  font-size: 11px;
+}

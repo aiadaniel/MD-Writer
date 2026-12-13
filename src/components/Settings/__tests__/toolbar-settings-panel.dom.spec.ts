@@ -103,15 +103,46 @@ describe('ToolbarSettingsPanel 交互', () => {
     expect(store.settings.toolbarLayout.flatMap((g) => g.buttons).length).toBe(chipsBefore + 1);
   });
 
-  it('切换图标大小写入 toolbarIconSize', async () => {
+  it('剪切 / 复制 / 粘贴默认就在工具栏，移出后仍可从命令库加回', async () => {
     const { el, store } = await mountPanel();
-    expect(store.settings.toolbarIconSize).toBe('small');
+    // 默认布局 = 文件 4 + 编辑 9 + 格式 11
+    expect(el.querySelectorAll('.ts-button-chip').length).toBe(24);
+    const labels = Array.from(el.querySelectorAll('.ts-chip-label')).map((n) => n.textContent);
+    for (const title of ['剪切', '复制', '粘贴']) {
+      expect(labels).toContain(title);
+    }
+
+    const copyChip = Array.from(el.querySelectorAll('.ts-chip-label'))
+      .find((n) => n.textContent?.trim() === '复制')!
+      .closest('.ts-button-chip') as HTMLElement;
+    (copyChip.parentElement!.querySelector('.ts-chip-remove') as HTMLElement).click();
+    await nextTick();
+
+    expect(store.settings.toolbarLayout.flatMap((g) => g.buttons.map((b) => b.commandId))).not.toContain(
+      'edit.copy',
+    );
+    const libraryTitles = Array.from(el.querySelectorAll('.ts-library-title')).map((n) => n.textContent);
+    expect(libraryTitles).toContain('复制');
+
+    const copyItem = Array.from(el.querySelectorAll('.ts-library-title'))
+      .find((n) => n.textContent?.trim() === '复制')!
+      .closest('.ts-library-item') as HTMLElement;
+    copyItem.click();
+    await nextTick();
+    expect(store.settings.toolbarLayout.flatMap((g) => g.buttons.map((b) => b.commandId))).toContain(
+      'edit.copy',
+    );
+  });
+
+  it('切换图标大小写入 toolbarIconSize（默认大图标，切回小图标）', async () => {
+    const { el, store } = await mountPanel();
+    expect(store.settings.toolbarIconSize).toBe('large');
 
     const radios = el.querySelectorAll('.ts-radio input') as NodeListOf<HTMLInputElement>;
     expect(radios.length).toBe(2);
-    radios[1].click();
+    radios[0].click();
     await nextTick();
-    expect(store.settings.toolbarIconSize).toBe('large');
+    expect(store.settings.toolbarIconSize).toBe('small');
   });
 
   it('新建分组会追加一个空分组', async () => {

@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useSettingsStore } from '../../stores/settings';
 import { resolveGroups, moveButton, moveButtonAcrossGroups, editableLayout, nonEmptyGroups } from '../../composables/useToolbarGroups';
+import { useHoverTooltip } from '../../composables/useHoverTooltip';
 import ToolbarGroup from './ToolbarGroup.vue';
 import ToolbarButton from './ToolbarButton.vue';
 import ToolbarMenuButton from './ToolbarMenuButton.vue';
@@ -106,6 +107,21 @@ function closeMenu() {
   openMenuId.value = null;
 }
 
+// ── 辅助按钮的悬停提示（与图标按钮同一套 180ms 气泡）───────────
+const auxTip = useHoverTooltip();
+const auxTipText = ref('');
+const { visible: auxTipVisible, style: auxTipStyle, bubbleRef: auxTipBubble } = auxTip;
+
+/** 函数式 ref：模板里的字符串 ref 在 vue-tsc 下不被计为「使用」。 */
+function setAuxTipBubble(el: unknown) {
+  auxTipBubble.value = (el as HTMLElement | null) ?? null;
+}
+
+function showAuxTip(event: MouseEvent, text: string) {
+  auxTipText.value = text;
+  auxTip.show(event);
+}
+
 // ── 「更多」下拉菜单 ──────────────────────────────────────────
 const dropdownOpen = ref(false);
 const overflowBtnRef = ref<HTMLElement | null>(null);
@@ -193,7 +209,9 @@ function onDropdownClickStop(event: MouseEvent) {
         ref="overflowBtnRef"
         class="toolbar-overflow-btn"
         :class="{ 'is-open': dropdownOpen }"
-        title="更多工具"
+        aria-label="更多工具"
+        @mouseenter="showAuxTip($event, '更多工具')"
+        @mouseleave="auxTip.hide"
         @click.stop="toggleDropdown"
       >
         更多 ▾
@@ -202,13 +220,22 @@ function onDropdownClickStop(event: MouseEvent) {
 
     <button
       class="toolbar-customize-btn"
-      title="自定义工具栏"
+      aria-label="自定义工具栏"
+      @mouseenter="showAuxTip($event, '自定义工具栏')"
+      @mouseleave="auxTip.hide"
       @click="emit('customize')"
     >
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
         <path d="M3 5h10M3 8h10M3 11h10" stroke-linecap="round" />
       </svg>
     </button>
+
+    <!-- 辅助按钮的气泡提示（Teleport 到 body，避免被工具栏裁剪） -->
+    <Teleport to="body">
+      <div v-if="auxTipVisible" :ref="setAuxTipBubble" class="toolbar-tooltip" :style="auxTipStyle">
+        {{ auxTipText }}
+      </div>
+    </Teleport>
 
     <!-- 「更多」下拉：溢出分组按钮 + 隐藏工具栏 + 自定义工具栏 -->
     <Teleport to="body">

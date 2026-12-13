@@ -133,7 +133,8 @@ const DEFAULT_SETTINGS: Settings = {
   outlineWidth: PANEL_WIDTH_LIMITS.outline.default,
   toolbarLayout: [],
   toolbarVisible: true,
-  toolbarIconSize: 'small',
+  // 默认大图标（25.5px，1.5 倍）：这是作者日常使用的档位，小图标可在设置里切回。
+  toolbarIconSize: 'large',
   configVersion: 6,
 };
 
@@ -197,7 +198,8 @@ function migrateSettings(stored: Partial<Settings>): Partial<Settings> {
     next.toolbarLayout = stored.toolbarLayout ?? [];
   }
   if (version < 14) {
-    next.toolbarIconSize = stored.toolbarIconSize === 'large' ? 'large' : 'small';
+    // 与 DEFAULT_SETTINGS 保持一致：缺字段的老配置也落到「大图标」。
+    next.toolbarIconSize = stored.toolbarIconSize === 'small' ? 'small' : 'large';
   }
   if (version < 15) {
     next.toolbarLayout = stripFormatButtonsV15(stored.toolbarLayout ?? []);

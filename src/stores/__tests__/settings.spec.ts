@@ -101,8 +101,8 @@ describe('normalizeSettings', () => {
     // v13 新增的工具栏字段
     expect(normalized.toolbarVisible).toBe(true);
     expect(normalized.toolbarLayout).toEqual([]);
-    // v14 新增的图标大小档位
-    expect(normalized.toolbarIconSize).toBe('small');
+    // v14 新增的图标大小档位：默认「大图标」(25.5px)
+    expect(normalized.toolbarIconSize).toBe('large');
     expect(normalized.configVersion).toBe(16);
   });
 
@@ -159,12 +159,15 @@ describe('normalizeSettings', () => {
     expect(migrated.configVersion).toBe(16);
   });
 
-  it('v14 迁移：旧配置补小图标，已有大图标设置保留', () => {
+  it('v14 迁移：旧配置补默认大图标，显式选过小图标的保留', () => {
     const migrated = normalizeSettings({ configVersion: 13 });
-    expect(migrated.toolbarIconSize).toBe('small');
+    expect(migrated.toolbarIconSize).toBe('large');
 
-    const kept = normalizeSettings({ configVersion: 13, toolbarIconSize: 'large' });
-    expect(kept.toolbarIconSize).toBe('large');
+    const kept = normalizeSettings({ configVersion: 13, toolbarIconSize: 'small' });
+    expect(kept.toolbarIconSize).toBe('small');
+
+    const large = normalizeSettings({ configVersion: 13, toolbarIconSize: 'large' });
+    expect(large.toolbarIconSize).toBe('large');
   });
 
   it('v15 / v16 迁移：格式与表格不再占用工具栏，其他地方分组保留', () => {

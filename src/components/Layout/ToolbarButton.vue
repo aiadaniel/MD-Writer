@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { useHoverTooltip } from '../../composables/useHoverTooltip';
 
 interface Props {
   commandId: string;
@@ -20,31 +21,57 @@ const props = withDefaults(defineProps<Props>(), {
   iconSize: 'small',
 });
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'execute', commandId: string): void;
   (e: 'dragstart', event: DragEvent): void;
   (e: 'dragend'): void;
 }>();
 
-/** 工具栏只显示图标；功能名与快捷键放在悬停提示里。 */
+/** 工具栏只显示图标；功能名与快捷键放在悬停提示里（同时作为 aria-label）。 */
 const tooltip = computed(() =>
   props.shortcutDisplay ? `${props.title} (${props.shortcutDisplay})` : props.title,
 );
+
+const { visible: tipVisible, style: tipStyle, bubbleRef, show: showTip, hide: hideTip } = useHoverTooltip();
+
+/** 函数式 ref：模板里的 `ref="bubbleRef"` 在 vue-tsc 下不被计为「使用」。 */
+function setBubble(el: unknown) {
+  bubbleRef.value = (el as HTMLElement | null) ?? null;
+}
+
+function onPointerEnter(event: MouseEvent) {
+  if (props.disabled) return;
+  showTip(event);
+}
+
+function onDragStart(event: DragEvent) {
+  hideTip();
+  emit('dragstart', event);
+}
 </script>
 
 <template>
   <button
     class="toolbar-button"
     :class="{ 'is-drag-over': isDragOver, 'is-disabled': disabled, 'is-large-icon': iconSize === 'large' }"
-    :title="tooltip"
     :aria-label="tooltip"
     :data-command-id="commandId"
     :draggable="!disabled"
+    @mouseenter="onPointerEnter"
+    @mouseleave="hideTip"
+    @mousedown="hideTip"
     @click="!disabled && $emit('execute', commandId)"
-    @dragstart="$emit('dragstart', $event)"
-    @dragend="$emit('dragend')"
+    @dragstart="onDragStart"
+    @dragend="$emit('dragend'); hideTip()"
   >
     <span v-if="icon" class="toolbar-button-icon">{{ icon }}</span>
+
+    <Teleport to="body">
+      <div v-if="tipVisible" :ref="setBubble" class="toolbar-tooltip" :style="tipStyle">
+        <span>{{ title }}</span>
+        <span v-if="shortcutDisplay" class="toolbar-tooltip-shortcut">{{ shortcutDisplay }}</span>
+      </div>
+    </Teleport>
   </button>
 </template>
 

@@ -23,18 +23,40 @@ import {
 
 describe('useToolbarGroups', () => {
   describe('resolveGroups', () => {
-    it('空布局回退默认布局', () => {
+    it('空布局回退默认布局（文件 / 编辑 / 格式，均为平铺）', () => {
       const groups = resolveGroups([]);
-      expect(groups.length).toBe(2);
+      expect(groups.length).toBe(3);
       expect(groups[0].name).toBe('文件');
       expect(groups[0].buttons.length).toBe(4);
       expect(groups[0].kind).toBe('inline');
     });
 
-    it('默认布局不含格式 / 表格（这两组已改为应用菜单）', () => {
+    it('默认布局不含菜单型分组（格式 / 表格菜单在应用菜单里）', () => {
       const groups = resolveGroups([]);
-      expect(groups.map((g) => g.name)).toEqual(['文件', '编辑']);
+      expect(groups.map((g) => g.name)).toEqual(['文件', '编辑', '格式']);
       expect(groups.some((g) => g.kind === 'menu')).toBe(false);
+    });
+
+    it('默认布局含剪切 / 复制 / 粘贴，且格式组只取高频项', () => {
+      const groups = resolveGroups([]);
+      const edit = groups.find((g) => g.name === '编辑');
+      expect(edit?.buttons.map((b) => b.commandId)).toEqual(
+        expect.arrayContaining(['edit.cut', 'edit.copy', 'edit.paste']),
+      );
+      const format = groups.find((g) => g.name === '格式');
+      expect(format?.buttons.map((b) => b.commandId)).toEqual([
+        'editor.bold',
+        'editor.italic',
+        'editor.strike',
+        'editor.highlight',
+        'editor.code',
+        'editor.codeBlock',
+        'editor.blockquote',
+        'editor.heading1',
+        'editor.heading2',
+        'editor.heading3',
+        'editor.paragraph',
+      ]);
     });
 
     it('自定义的菜单型分组按菜单形态解析并带图标', () => {
@@ -175,11 +197,11 @@ describe('useToolbarGroups', () => {
   });
 
   describe('resetLayout', () => {
-    it('恢复默认布局（文件 4 + 编辑 6；格式 / 表格已移入应用菜单）', () => {
+    it('恢复默认布局（文件 4 + 编辑 9 + 格式 11，共 24 个按钮）', () => {
       const layout = resetLayout();
-      expect(layout.length).toBe(2);
+      expect(layout.length).toBe(3);
       expect(layout[0].name).toBe('文件');
-      expect(layout.reduce((n, g) => n + g.buttons.length, 0)).toBe(10);
+      expect(layout.reduce((n, g) => n + g.buttons.length, 0)).toBe(24);
       expect(layout.filter((g) => g.kind === 'menu')).toEqual([]);
     });
 
