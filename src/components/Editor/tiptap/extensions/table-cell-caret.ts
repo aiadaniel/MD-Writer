@@ -1,39 +1,71 @@
 /**
- * 表格空单元格首字符光标修复（WebKit / WKWebView）
+ * 表格单元格光标修复（WebKit / WKWebView）
  *
- * 现象：空表格单元格（`<td><p><br class="ProseMirror-trailingBreak"></p></td>`）
- * 内敲入第一个字符后，WebKit 把光标绘制在字符之前；输入第二个字符后恢复正常。
+ * 现象：空表格单元格内用中文输入法敲入第一个字符后，光标被画在字符之前；
+ * 英文直接敲、粘贴、普通段落的中文输入都不受影响。
  *
- * 根因有两层，修复必须同时覆盖：
- *   1. 空段落的 trailingBreak BR 被首字符替换时，WKWebView 可能把 DOM 选区
- *      留在元素节点偏移（`<p>` @1）甚至文本起点，而不是文本节点末尾。
- *      ProseMirror 的 setSelection 用 isEquivalentPosition 判定两者「等价」，
- *      于是跳过重设；prosemirror-view 的 brKludge（#1092）只覆盖「光标紧跟
- *      BR / \n」的场景，首字符恰好把 BR 替换掉，落空该兜底。
- *   2. 即便 DOM 选区对象正确，WebKit 的 caret 绘制仍可能滞后在替换前的
- *      旧位置（#1092 描述的 "cursor visually lags behind its reported
- *      position"）。此时把选区重设到同一位置是 no-op，绘制不会刷新。
+ * ── 根因 ────────────────────────────────────────────────────────────────
+ * IME 上屏走 readDOMChange 路径：浏览器把组合文本提交进 DOM 后，ProseMirror
+ * 从 DOM 反推模型与选区。表格单元格内最终遗留的 DOM 选区形态会让
+ * Safari/WKWebView 把 caret 画到文本之前（普通段落上同样形态能被正确绘制，
+ * 所以只有单元格出问题）。compositionend 之后 PM 还有第二轮 readDOMChange
+ * （compositionPendingChanges 机制），会把 DOM 选区再写一次——单触发点的
+ * 修正总慢一步，这就是前几轮「改了没效果」的机制性根因。
  *
- * 修复：检测到「单元格内段落由空变非空、光标落在文本末尾」后，
- *   - 先把 DOM 选区整体清空（removeAllRanges），丢弃滞后的 caret 状态；
- *   - 下一帧把选区重设到**文本节点内部末尾**（不是 domAtPos 的元素节点偏移），
- *     既纠正可能错误的选区，也迫使浏览器按新位置重画光标。
+ * ── 修复 ────────────────────────────────────────────────────────────────
+ * 多触发器 + 重试链，任何一条路径生效都能收敛：
+ *   1. selectionchange（Document 与编辑元素双监听，rAF 节流）：PM 每次写
+ *      DOM 选区都会派发，下一帧改写为文本节点内部；
+ *   2. compositionend：IME 上屏的确定性终点，其后挂 setTimeout 重试链
+ *      （80ms × 8 拍），每拍先检查是否已收敛——PM 的第二轮写入无论多晚
+ *      到达，都会被某一拍纠正；
+ *   3. 插件 update() 的 doc 变化路径（detectEmptyCellFirstChar 命中）。
  *
- * Chromium 下选区本来就正确，该过程是无害的短暂空选区 + 重设。
+ * 改写动作（normalizeCellCaret）只在「表格单元格内、非空段落、当前位置
+ * ≠ 目标位置」时执行，天然收敛，不会与 PM 打无限仗。Chromium 下选区本来就
+ * 正确，全部退化成一次廉价比对。
  *
- * 纯函数 detectEmptyCellFirstChar / resolveCaretDomPosition 单独导出，
- * 便于单测覆盖判定分支。
+ * 纯函数 detectEmptyCellFirstChar / resolveCaretDomPosition /
+ * isEmptyCellParagraph / isInTableCell 单独导出，便于单测覆盖判定分支。
  */
 import { Extension } from '@tiptap/core';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { emit } from '@tauri-apps/api/event';
+import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import type { EditorState } from '@tiptap/pm/state';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import type { EditorView } from '@tiptap/pm/view';
 
 const tableCellCaretKey = new PluginKey<boolean>('tableCellCaretFix');
 
+// compositionend 后重试链参数
+const RETRY_INTERVAL_MS = 80;
+const RETRY_TICKS = 8;
+// 诊断开关：定位阶段曾用于经 Tauri 事件把选区形态打进 tauri dev 终端
+// （WKWebView 的 console.log 不进终端）；根因确认后已置 false 静默。
+const DIAGNOSTIC = false;
+
 function isTableCell(node: PMNode): boolean {
   return node.type.name === 'tableCell' || node.type.name === 'tableHeader';
+}
+
+/** pos 所在的文本块是否位于表格单元格内。 */
+export function isInTableCell(state: EditorState, pos: number): boolean {
+  const $pos = state.doc.resolve(pos);
+  if (!$pos.parent.isTextblock) return false;
+  for (let d = $pos.depth; d >= 1; d--) {
+    const node = $pos.node(d);
+    if (isTableCell(node)) return true;
+    if (node.type.name === 'table') return false; // 到表格层还没进单元格
+  }
+  return false;
+}
+
+/** pos 是否正好落在「表格单元格内的空段落」的段落起点。 */
+export function isEmptyCellParagraph(state: EditorState, pos: number): boolean {
+  const $pos = state.doc.resolve(pos);
+  if (!$pos.parent.isTextblock || $pos.parent.content.size !== 0) return false;
+  if ($pos.parentOffset !== 0) return false;
+  return isInTableCell(state, pos);
 }
 
 /**
@@ -61,7 +93,7 @@ export function detectEmptyCellFirstChar(
       inCell = true;
       break;
     }
-    if ($pos.node(d).type.name === 'table') break; // 到表格层还没进单元格
+    if ($pos.node(d).type.name === 'table') break;
   }
   if (!inCell) return false;
   if (para.content.size === 0) return false;
@@ -88,12 +120,12 @@ export interface DomCaretPosition {
 }
 
 /**
- * 求「模型光标位置」对应的 DOM 光标位置，且必须是**文本节点内部**的偏移。
+ * 求「模型光标位置」对应的 DOM 光标位置，且尽量落在**文本节点内部**。
  *
  * view.domAtPos(pos) 用的是 domFromPos(pos, 0)，对文本块末尾返回
- * `{ node: 块元素, offset: childIndex }`——这正是浏览器输入首字符后
- * 遗留的 DOM 选区位置，重设到它是 no-op。这里改落到前一个文本节点末尾，
- * 与 prosemirror-view 自身 setSelection(side=-1) 的行为一致。
+ * `{ node: 块元素, offset: childIndex }`——元素级偏移正是 WebKit 画错
+ * caret 的形态。这里改落到前一个文本节点末尾，与 prosemirror-view
+ * 自身 setSelection(side=-1) 的行为一致。
  */
 export function resolveCaretDomPosition(view: EditorView): DomCaretPosition | null {
   const sel = view.state.selection;
@@ -114,17 +146,134 @@ function getDomSelection(view: EditorView): Selection | null {
   return typeof root.getSelection === 'function' ? root.getSelection() : null;
 }
 
-/** 把 DOM 选区强制重设到文本节点内部，逼浏览器重画光标。 */
-function forceDomSelection(view: EditorView): void {
-  const pos = resolveCaretDomPosition(view);
-  if (!pos) return;
+function describeDomSelection(view: EditorView): string {
   const domSel = getDomSelection(view);
-  if (!domSel) return;
+  if (!domSel || domSel.rangeCount === 0) return 'none';
+  const r = domSel.getRangeAt(0);
+  const node = r.startContainer;
+  const desc = node.nodeName + (node.nodeType === 3 ? ':' + JSON.stringify(node.nodeValue) : '');
+  return `${desc}@${r.startOffset}${r.collapsed ? '' : `→${r.endOffset}`}`;
+}
+
+/**
+ * 诊断输出：macOS WKWebView 的 console.log 不会进终端，改走 Tauri 事件
+ * 通道（lib.rs 侧 println 到 dev 终端）。测试环境无 Tauri 运行时则静默。
+ */
+function diag(view: EditorView, phase: string, extra: Record<string, unknown>): void {
+  if (!DIAGNOSTIC) return;
+  if (typeof window === 'undefined' || !(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) return;
+  const sel = view.state.selection;
+  const payload = {
+    phase,
+    modelFrom: sel.from,
+    parentOffset: sel.from > 0 ? view.state.doc.resolve(sel.from).parentOffset : null,
+    domSel: describeDomSelection(view),
+    inCell: isInTableCell(view.state, sel.from),
+    ...extra,
+  };
+  try {
+    void emit('table-caret-diag', JSON.stringify(payload));
+  } catch {
+    // 测试环境等无 Tauri 场景忽略
+  }
+}
+
+/**
+ * 把 DOM 光标写进文本节点内部。返回是否真的改写了（已在该位置则为 false）。
+ *
+ * 只在「表格单元格内、非空段落」上生效：普通段落与空段落一律不碰，
+ * 避免与 PM 的正常选区管理互相干扰。
+ */
+export function normalizeCellCaret(view: EditorView): boolean {
+  const sel = view.state.selection;
+  if (!sel.empty || sel.from < 1) return false;
+  if (!isInTableCell(view.state, sel.from)) return false;
+  // 段落必须已有文本（空段落没有文本节点可落，保持 PM 原样）
+  const $pos = view.state.doc.resolve(sel.from);
+  if ($pos.parent.content.size === 0) return false;
+
+  const target = resolveCaretDomPosition(view);
+  if (!target) return false;
+  const domSel = getDomSelection(view);
+  if (!domSel) return false;
+
+  const current = domSel.rangeCount > 0 ? domSel.getRangeAt(0) : null;
+  if (
+    current &&
+    current.collapsed &&
+    current.startContainer === target.node &&
+    current.startOffset === target.offset
+  ) {
+    return false;
+  }
+
+  const before = describeDomSelection(view);
   const range = (view.dom.ownerDocument ?? document).createRange();
-  range.setStart(pos.node, pos.offset);
+  range.setStart(target.node, target.offset);
   range.collapse(true);
   domSel.removeAllRanges();
   domSel.addRange(range);
+
+  diag(view, 'rewrite', { modelFrom: sel.from, before });
+  return true;
+}
+
+/** 光标是否已经落在目标形态（文本节点内部末尾）——重试链的收敛判据。 */
+function caretConverged(view: EditorView): boolean {
+  const sel = view.state.selection;
+  if (!sel.empty || sel.from < 1) return true; // 无光标可修，不算未收敛
+  if (!isInTableCell(view.state, sel.from)) return true;
+  const $pos = view.state.doc.resolve(sel.from);
+  if ($pos.parent.content.size === 0) return true;
+  const target = resolveCaretDomPosition(view);
+  if (!target) return true;
+  const domSel = getDomSelection(view);
+  if (!domSel || domSel.rangeCount === 0) return false;
+  const r = domSel.getRangeAt(0);
+  return r.collapsed && r.startContainer === target.node && r.startOffset === target.offset;
+}
+
+/**
+ * 让 WebKit 重新计算一次 caret 绘制状态（prosemirror-view #1092：
+ * 选区位置正确但 caret 视觉滞后）。caret-color 变化会走样式重算 →
+ * caret 重画；只关掉一帧（约 16ms），肉眼不可见。
+ */
+function invalidateCaretPaint(view: EditorView): void {
+  const dom = view.dom as HTMLElement;
+  if (dom.style.getPropertyValue('caret-color') === 'transparent') return;
+  dom.style.setProperty('caret-color', 'transparent');
+  requestAnimationFrame(() => {
+    if (view.isDestroyed) return;
+    dom.style.removeProperty('caret-color');
+  });
+}
+
+/**
+ * 修正**模型选区**：WKWebView 在表格单元格内 IME 上屏后，浏览器遗留的
+ * DOM 选区停在 `(text, 0)`（字符之前），PM 的 readDOMChange 据此把模型
+ * 选区解析成段落起点（parentOffset=0）——光标于是画在字符之前。
+ * 实测日志（2026-12-13 tauri dev）：compositionend 时 modelFrom=2101
+ * parentOffset=0 domSel=#text:"要"@0。DOM 层改写无法治本，必须搬模型选区。
+ *
+ * 只在「组合起始于空单元格段落」且「上屏后段落已有文本、选区停在起点」
+ * 时动手——精确覆盖该 bug 场景，不影响用户在单元格开头的合法选区。
+ * 返回是否真的搬动了选区。
+ */
+export function fixModelSelectionAfterCommit(view: EditorView): boolean {
+  const sel = view.state.selection;
+  if (!sel.empty || sel.from < 1) return false;
+  if (!isInTableCell(view.state, sel.from)) return false;
+  const $pos = view.state.doc.resolve(sel.from);
+  if ($pos.parent.content.size === 0) return false;
+  if ($pos.parentOffset !== 0) return false; // 不在段落起点，无需修正
+
+  const end = $pos.start() + $pos.parent.content.size;
+  const target = TextSelection.near(view.state.doc.resolve(end), -1);
+  if (target.eq(sel)) return false; // 已在目标位置，收敛
+  const tr = view.state.tr.setSelection(target);
+  view.dispatch(tr);
+  diag(view, 'model-fix', { modelFrom: sel.from, to: end });
+  return true;
 }
 
 export const TableCellCaretFix = Extension.create({
@@ -135,41 +284,92 @@ export const TableCellCaretFix = Extension.create({
       new Plugin({
         key: tableCellCaretKey,
         view(editorView: EditorView) {
-          let prevDoc = editorView.state.doc;
+          let raf = 0;
+          let retryTicks = 0;
+          let retryTimer = 0;
+          /** 本次 IME 组合是否起始于空单元格段落（决定上屏后是否搬模型选区）。 */
+          let composingInEmptyCell = false;
+
+          /** compositionstart：记录组合起点是否为空单元格。 */
+          const onCompositionStart = () => {
+            composingInEmptyCell = isEmptyCellParagraph(
+              editorView.state,
+              editorView.state.selection.from,
+            );
+          };
+          editorView.dom.addEventListener('compositionstart', onCompositionStart);
+
+          /** selectionchange 节流到一帧一次；改写只在位置不符时发生，天然收敛。 */
+          const onSelectionChange = () => {
+            if (raf) return;
+            raf = requestAnimationFrame(() => {
+              raf = 0;
+              if (editorView.isDestroyed || editorView.composing) return;
+              if (normalizeCellCaret(editorView)) invalidateCaretPaint(editorView);
+            });
+          };
+
+          // selectionchange 派发在 Document 上（部分实现也派发在焦点编辑元素上），
+          // 两个都监听以确保覆盖。
+          const root = editorView.root;
+          root.addEventListener?.('selectionchange', onSelectionChange);
+          editorView.dom.addEventListener('selectionchange', onSelectionChange);
+
+          /**
+           * compositionend 后的重试链：PM 的第二轮 readDOMChange 可能晚于
+           * 所有同步触发器，逐拍检查收敛状态，纠正最后一拍写入的选区。
+           */
+          const retryNormalize = () => {
+            if (editorView.isDestroyed || editorView.composing) return;
+            // 先治本：模型选区若停在起点（IME 遗留），搬到段落末尾
+            if (composingInEmptyCell) {
+              composingInEmptyCell = !fixModelSelectionAfterCommit(editorView);
+            }
+            if (caretConverged(editorView)) {
+              retryTicks = 0;
+              return;
+            }
+            if (normalizeCellCaret(editorView)) invalidateCaretPaint(editorView);
+            retryTicks -= 1;
+            if (retryTicks > 0) {
+              retryTimer = window.setTimeout(retryNormalize, RETRY_INTERVAL_MS);
+            } else {
+              retryTicks = 0;
+            }
+          };
+
+          const onCompositionEnd = () => {
+            diag(editorView, 'compositionend', {});
+            retryTicks = RETRY_TICKS;
+            // 首拍尽快执行，之后按间隔重试
+            retryTimer = window.setTimeout(retryNormalize, 0);
+          };
+          editorView.dom.addEventListener('compositionend', onCompositionEnd);
+
           return {
             update(view: EditorView, prevState: EditorState) {
-              if (view.state.doc.eq(prevDoc)) return;
-              prevDoc = view.state.doc;
+              if (view.state.doc.eq(prevState.doc)) return;
               if (
                 !detectEmptyCellFirstChar(
                   prevState.doc,
                   view.state.doc,
                   view.state.selection.from,
                 )
-              )
+              ) {
                 return;
-
-              // 下一帧：先清空 DOM 选区丢弃滞后的 caret 绘制状态，
-              // 再下一帧重设到文本节点内部。分帧避免被浏览器合并成 no-op。
+              }
               requestAnimationFrame(() => {
-                if (view.isDestroyed) return;
-                // IME 组合未结束时选区由组合引擎管理，顺延一帧再介入
-                if (view.composing) {
-                  requestAnimationFrame(() => {
-                    if (!view.isDestroyed) forceDomSelection(view);
-                  });
-                  return;
-                }
-                const domSel = getDomSelection(view);
-                domSel?.removeAllRanges();
-                requestAnimationFrame(() => {
-                  if (view.isDestroyed) return;
-                  forceDomSelection(view);
-                });
+                if (view.isDestroyed || view.composing) return;
+                if (normalizeCellCaret(view)) invalidateCaretPaint(view);
               });
             },
             destroy() {
-              /* noop */
+              if (raf) cancelAnimationFrame(raf);
+              if (retryTimer) window.clearTimeout(retryTimer);
+              root.removeEventListener?.('selectionchange', onSelectionChange);
+              editorView.dom.removeEventListener('selectionchange', onSelectionChange);
+              editorView.dom.removeEventListener('compositionend', onCompositionEnd);
+              editorView.dom.removeEventListener('compositionstart', onCompositionStart);
             },
           };
         },

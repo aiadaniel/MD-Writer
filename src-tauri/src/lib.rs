@@ -21,6 +21,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::Listener;
 use tauri::Manager;
 use tauri_plugin_window_state::StateFlags;
 
@@ -323,6 +324,15 @@ pub fn run() {
             {
                 menu::setup_menu(&app.handle(), &HashMap::new()).map_err(error::AppError::from)?;
                 menu::attach_menu_events(&app.handle());
+            }
+
+            // 诊断通道：table-cell-caret 插件经 Tauri 事件把 WKWebView 内的
+            // 选区形态发到这里（macOS WKWebView 的 console.log 不会进终端）。
+            {
+                let app_handle = app.handle();
+                let _ = app_handle.listen("table-caret-diag", move |event| {
+                    println!("[table-cell-caret] {}", event.payload());
+                });
             }
 
             if let Some(main_window) = app.get_webview_window("main") {

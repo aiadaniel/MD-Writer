@@ -11,10 +11,16 @@ import type { EditorView } from '@tiptap/pm/view';
 import { createEditorExtensions } from '../editor-extensions';
 import type { SlashMenuController } from '../editor-extensions';
 import type { SlashCommandItem } from '../extensions/slash-commands';
-import { detectEmptyCellFirstChar, resolveCaretDomPosition } from '../extensions/table-cell-caret';
+import {
+  detectEmptyCellFirstChar,
+  fixModelSelectionAfterCommit,
+  isEmptyCellParagraph,
+  normalizeCellCaret,
+  resolveCaretDomPosition,
+} from '../extensions/table-cell-caret';
 
 const EMPTY_TABLE_HTML =
-  '<table><tbody><tr><th>A</th><th>B</th></tr><tr><td></td><td></td></tr></tbody></table>';
+  '<table><tbody><tr><th>A</th><th>B</th></tr><tr><td></td><td></td></tr></tbody></table><p>普通段落</p>';
 
 let editor: Editor | null = null;
 let mount: HTMLElement | null = null;
@@ -172,6 +178,44 @@ describe('detectEmptyCellFirstChar 判定分支', () => {
   });
 });
 
+describe('isEmptyCellParagraph 判定', () => {
+  function firstEmptyCellPos(ed: Editor): number {
+    let cellPos = -1;
+    ed.state.doc.descendants((node, pos) => {
+      if (cellPos >= 0) return false;
+      if (node.type.name === 'tableCell') {
+        const para = node.firstChild;
+        if (para && para.type.name === 'paragraph' && para.content.size === 0) {
+          cellPos = pos + 2;
+          return false;
+        }
+      }
+      return true;
+    });
+    expect(cellPos).toBeGreaterThan(0);
+    return cellPos;
+  }
+
+  it('空单元格段落的起点 → true', () => {
+    const ed = mountEditor();
+    expect(isEmptyCellParagraph(ed.state, firstEmptyCellPos(ed))).toBe(true);
+  });
+
+  it('已填入字符后 → false', () => {
+    const ed = mountEditor();
+    const view = ed.view;
+    const cellPos = firstEmptyCellPos(ed);
+    view.dispatch(view.state.tr.insertText('X', cellPos));
+    expect(isEmptyCellParagraph(ed.state, cellPos)).toBe(false);
+  });
+
+  it('普通段落 → false', () => {
+    const ed = mountEditor();
+    const lastParaPos = ed.state.doc.content.size - 2;
+    expect(isEmptyCellParagraph(ed.state, lastParaPos)).toBe(false);
+  });
+});
+
 describe('resolveCaretDomPosition 强制重设目标', () => {
   function emptyCellPos(ed: Editor): number {
     let cellPos = -1;
@@ -226,5 +270,110 @@ describe('resolveCaretDomPosition 强制重设目标', () => {
     view.dispatch(view.state.tr.insertText('XY', cellPos));
     ed.commands.setTextSelection({ from: cellPos, to: cellPos + 1 });
     expect(resolveCaretDomPosition(view)).toBeNull();
+  });
+});
+
+describe('normalizeCellCaret 收敛行为', () => {
+  function emptyCellPos(ed: Editor): number {
+    let cellPos = -1;
+    ed.state.doc.descendants((node, pos) => {
+      if (cellPos >= 0) return false;
+      if (node.type.name === 'tableCell') {
+        const para = node.firstChild;
+        if (para && para.type.name === 'paragraph' && para.content.size === 0) {
+          cellPos = pos + 2;
+          return false;
+        }
+      }
+      return true;
+    });
+    expect(cellPos).toBeGreaterThan(0);
+    return cellPos;
+  }
+
+  it('PM 写入元素级选区后，改写为文本节点内部', () => {
+    const ed = mountEditor();
+    const view = ed.view;
+    const cellPos = emptyCellPos(ed);
+    ed.commands.setTextSelection(cellPos);
+    view.dispatch(view.state.tr.insertText('X', cellPos));
+
+    // 模拟 PM selectionToDOM 的元素级写入（domAtPos 结果）
+    const { node, offset } = view.domAtPos(view.state.selection.from);
+    const sel = document.getSelection()!;
+    const range = document.createRange();
+    range.setStart(node, offset);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    expect(sel.focusNode).toBe(node); // (p, 1) 元素级
+
+    // 改写发生
+    expect(normalizeCellCaret(view)).toBe(true);
+    expect(sel.focusNode?.nodeType).toBe(3);
+    expect(sel.focusOffset).toBe(1);
+
+    // 再次调用：位置已正确，收敛为 no-op（selectionchange 循环一轮即停）
+    expect(normalizeCellCaret(view)).toBe(false);
+  });
+
+  it('普通段落与空段落不介入', () => {
+    const ed = mountEditor();
+    const view = ed.view;
+    // 文档末尾普通段落（有内容）：光标在其末尾
+    const lastParaPos = ed.state.doc.content.size - 2;
+    ed.commands.setTextSelection(lastParaPos + 1); // 段落内容末尾
+    expect(normalizeCellCaret(view)).toBe(false);
+
+    // 表格内空段落（无文本节点可落）
+    const cellPos = emptyCellPos(ed);
+    ed.commands.setTextSelection(cellPos);
+    expect(normalizeCellCaret(view)).toBe(false);
+  });
+});
+
+describe('IME 上屏后模型选区修正（实测根因：parentOffset=0）', () => {
+  function emptyCellPos(ed: Editor): number {
+    let cellPos = -1;
+    ed.state.doc.descendants((node, pos) => {
+      if (cellPos >= 0) return false;
+      if (node.type.name === 'tableCell') {
+        const para = node.firstChild;
+        if (para && para.type.name === 'paragraph' && para.content.size === 0) {
+          cellPos = pos + 2;
+          return false;
+        }
+      }
+      return true;
+    });
+    expect(cellPos).toBeGreaterThan(0);
+    return cellPos;
+  }
+
+  it('上屏后模型选区停在段落起点 → 搬到段落末尾', () => {
+    const ed = mountEditor();
+    const view = ed.view;
+    const cellPos = emptyCellPos(ed);
+    // 模拟 IME 上屏：文本已插入，但模型选区停在段落起点（真实 WKWebView 行为）
+    view.dispatch(view.state.tr.insertText('要', cellPos));
+    ed.commands.setTextSelection(cellPos);
+    expect(ed.state.selection.from).toBe(cellPos);
+    expect(ed.state.selection.$head.parentOffset).toBe(0);
+
+    expect(fixModelSelectionAfterCommit(view)).toBe(true);
+    expect(ed.state.selection.from).toBe(cellPos + 1);
+    expect(ed.state.selection.$head.parentOffset).toBe(1);
+
+    // 已收敛，再次调用为 no-op
+    expect(fixModelSelectionAfterCommit(view)).toBe(false);
+  });
+
+  it('普通段落不介入', () => {
+    const ed = mountEditor();
+    const view = ed.view;
+    const lastParaPos = ed.state.doc.content.size - 2;
+    view.dispatch(view.state.tr.insertText('要', lastParaPos + 1));
+    ed.commands.setTextSelection(lastParaPos + 1);
+    expect(fixModelSelectionAfterCommit(view)).toBe(false);
   });
 });
