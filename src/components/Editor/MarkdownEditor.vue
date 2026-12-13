@@ -706,6 +706,13 @@ function updateBubbleMenu(ed: TiptapEditor) {
 
   // 表格内（光标位于单元格中）：即使选区为空也弹出表格工具条
   const inTable = ed.isActive('tableCell') || ed.isActive('tableHeader');
+
+  // 悬浮菜单显隐开关（设置-编辑）：对应菜单关闭时不弹出，避免弹出又消失的闪烁。
+  if (inTable ? !settingsStore.settings.showTableBubbleMenu : !settingsStore.settings.showBubbleMenu) {
+    bubbleMenuRef.value?.update(false, 0, 0, {});
+    return;
+  }
+
   if (empty && !inTable) {
     bubbleMenuRef.value?.update(false, 0, 0, {});
     return;

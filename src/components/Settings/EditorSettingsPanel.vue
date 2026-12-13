@@ -8,6 +8,8 @@ const spellCheck = defineModel<boolean>('spellCheck', { required: true });
 const autoPair = defineModel<boolean>('autoPair', { required: true });
 const typewriterScroll = defineModel<boolean>('typewriterScroll', { required: true });
 const outlineExpanded = defineModel<boolean>('outlineExpanded', { required: true });
+const showBubbleMenu = defineModel<boolean>('showBubbleMenu', { required: true });
+const showTableBubbleMenu = defineModel<boolean>('showTableBubbleMenu', { required: true });
 const tabWidth = defineModel<number>('tabWidth', { required: true });
 </script>
 
@@ -85,6 +87,24 @@ const tabWidth = defineModel<number>('tabWidth', { required: true });
           <p class="settings-row-desc">控制缩进与代码块、列表的默认对齐宽度。</p>
         </div>
         <SettingsTabWidthSelector v-model="tabWidth" />
+      </div>
+    </section>
+
+    <section class="settings-section-card">
+      <div class="settings-row">
+        <div>
+          <label class="settings-row-title">内容悬浮菜单</label>
+          <p class="settings-row-desc">选中文本或点击光标时，显示加粗、标题、链接等快捷工具条</p>
+        </div>
+        <SettingsSwitch v-model="showBubbleMenu" label="切换内容悬浮菜单" />
+      </div>
+
+      <div class="settings-row">
+        <div>
+          <label class="settings-row-title">表格悬浮菜单</label>
+          <p class="settings-row-desc">光标位于表格单元格内时，显示插入行列、对齐、合并等表格工具条</p>
+        </div>
+        <SettingsSwitch v-model="showTableBubbleMenu" label="切换表格悬浮菜单" />
       </div>
     </section>
   </div>

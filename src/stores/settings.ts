@@ -43,6 +43,10 @@ export interface Settings {
   outlineExpanded: boolean;
   /** 当前行高亮（编辑模式常开；阅读模式下淡化其余行） */
   lineFocus: boolean;
+  /** 内容悬浮菜单（加粗 / 标题等文本工具条，默认显示） */
+  showBubbleMenu: boolean;
+  /** 表格悬浮菜单（插入行列 / 对齐 / 合并等表格工具条，默认显示） */
+  showTableBubbleMenu: boolean;
   /** Editor line height */
   lineHeight: number;
   /** 阅读模式（旧称焦点模式）内容区宽度预设：按窗口宽度比例 narrow 60% / medium 75% / wide 95% */
@@ -115,6 +119,8 @@ const DEFAULT_SETTINGS: Settings = {
   typewriterScroll: false,
   outlineExpanded: true,
   lineFocus: true,
+  showBubbleMenu: true,
+  showTableBubbleMenu: true,
   lineHeight: 1.6,
   readingWidth: 'medium',
   wechatTheme: 'blue',
@@ -138,7 +144,7 @@ const DEFAULT_SETTINGS: Settings = {
   configVersion: 6,
 };
 
-const CURRENT_CONFIG_VERSION = 16;
+const CURRENT_CONFIG_VERSION = 17;
 let saveTimeout: ReturnType<typeof setTimeout> | null = null;
 let stopSettingsWatcher: WatchStopHandle | null = null;
 let stopFocusModeWatcher: WatchStopHandle | null = null;
@@ -168,6 +174,9 @@ let stopFocusModeWatcher: WatchStopHandle | null = null;
  * 配置迁移（v16）：「格式」「表格」定位为应用菜单（标题栏 / macOS 原生菜单栏），
  * 不再作为工具栏的菜单型分组。移除 v15 曾追加到布局里的两个菜单分组，
  * 其余用户自建分组保持不动。
+ *
+ * 配置迁移（v17）：新增内容悬浮菜单 / 表格悬浮菜单两个显隐开关，默认显示。
+ * 归一化时 DEFAULT_SETTINGS 已补齐缺失字段，迁移函数无需额外处理。
  */
 function migrateSettings(stored: Partial<Settings>): Partial<Settings> {
   const version = stored.configVersion ?? 0;

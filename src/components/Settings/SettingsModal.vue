@@ -166,6 +166,8 @@ function onKeyDown(e: KeyboardEvent) {
                   v-model:auto-pair="settings.autoPair"
                   v-model:typewriter-scroll="settings.typewriterScroll"
                   v-model:outline-expanded="settings.outlineExpanded"
+                  v-model:show-bubble-menu="settings.showBubbleMenu"
+                  v-model:show-table-bubble-menu="settings.showTableBubbleMenu"
                   v-model:tab-width="settings.tabWidth"
                 />
 

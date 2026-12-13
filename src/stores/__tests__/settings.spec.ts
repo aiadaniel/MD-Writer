@@ -90,6 +90,9 @@ describe('normalizeSettings', () => {
     expect(normalized.lineFocus).toBe(true);
     expect(normalized.autoPair).toBe(false);
     expect(normalized.typewriterScroll).toBe(false);
+    // v17 新增的悬浮菜单显隐开关：缺省显示
+    expect(normalized.showBubbleMenu).toBe(true);
+    expect(normalized.showTableBubbleMenu).toBe(true);
     // v11 新增的文档历史字段
     expect(normalized.historyEnabled).toBe(true);
     expect(normalized.historyMaxCount).toBe(30);
@@ -103,7 +106,22 @@ describe('normalizeSettings', () => {
     expect(normalized.toolbarLayout).toEqual([]);
     // v14 新增的图标大小档位：默认「大图标」(25.5px)
     expect(normalized.toolbarIconSize).toBe('large');
-    expect(normalized.configVersion).toBe(16);
+    expect(normalized.configVersion).toBe(17);
+  });
+
+  it('v17 迁移：旧配置补悬浮菜单显隐开关，缺省显示', () => {
+    const migrated = normalizeSettings({ configVersion: 16 });
+    expect(migrated.showBubbleMenu).toBe(true);
+    expect(migrated.showTableBubbleMenu).toBe(true);
+
+    // 用户此前显式关闭过：保留其选择
+    const kept = normalizeSettings({
+      configVersion: 16,
+      showBubbleMenu: false,
+      showTableBubbleMenu: false,
+    });
+    expect(kept.showBubbleMenu).toBe(false);
+    expect(kept.showTableBubbleMenu).toBe(false);
   });
 
   it('preserves current-format stored themes and updates config version', () => {
@@ -126,7 +144,7 @@ describe('normalizeSettings', () => {
       id: 'custom-42',
       appearance: 'dark',
     });
-    expect(normalized.configVersion).toBe(16);
+    expect(normalized.configVersion).toBe(17);
   });
 
   it('把旧版聚焦模式的 Mod-Shift-f 让位给全文搜索', () => {
@@ -156,7 +174,7 @@ describe('normalizeSettings', () => {
     const migrated = normalizeSettings({ configVersion: 12 });
     expect(migrated.toolbarVisible).toBe(true);
     expect(migrated.toolbarLayout).toEqual([]);
-    expect(migrated.configVersion).toBe(16);
+    expect(migrated.configVersion).toBe(17);
   });
 
   it('v14 迁移：旧配置补默认大图标，显式选过小图标的保留', () => {
@@ -230,7 +248,7 @@ describe('normalizeSettings', () => {
     });
 
     expect(migrated.toolbarLayout.map((g) => g.id)).toEqual(['default-file', 'user-menu']);
-    expect(migrated.configVersion).toBe(16);
+    expect(migrated.configVersion).toBe(17);
   });
 
   it('v15 迁移：一直用默认布局（空布局）的用户保持空，回退到新默认', () => {

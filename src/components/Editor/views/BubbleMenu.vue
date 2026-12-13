@@ -7,8 +7,8 @@
     @mousedown.prevent
     @click.stop
   >
-    <!-- 主工具栏：光标位于表格中时隐藏（表格场景只显示表格工具条） -->
-    <div v-if="!inTable" class="bubble-menu-toolbar">
+    <!-- 主工具栏：光标位于表格中时隐藏（表格场景只显示表格工具条）；可被设置关闭 -->
+    <div v-if="!inTable && showContentMenu" class="bubble-menu-toolbar">
       <button :class="btnClass(activeMarks.bold)" title="加粗" @click="exec('bold')">
         <span class="font-bold text-lg">B</span>
       </button>
@@ -88,8 +88,8 @@
       </div>
     </div>
 
-    <!-- 表格工具条（光标位于表格内时显示） -->
-    <div v-if="inTable" class="bubble-menu-toolbar bubble-menu-table-bar">
+    <!-- 表格工具条（光标位于表格内时显示）；可被设置关闭 -->
+    <div v-if="inTable && showTableMenu" class="bubble-menu-toolbar bubble-menu-table-bar">
       <button
         class="bubble-menu-btn"
         title="在左侧插入列"
@@ -232,6 +232,7 @@ import { computed, ref, reactive, nextTick, onBeforeUnmount, onMounted } from 'v
 import type { Editor as TiptapEditor } from '@tiptap/vue-3';
 import { BUBBLE_MENU_AI_COMMANDS, canRunTableCommand } from '../tiptap/editor-commands';
 import { useAiConfigStore } from '../../../stores/aiConfig';
+import { useSettingsStore } from '../../../stores/settings';
 
 type BubbleMenuActionData = {
   href?: string;
@@ -265,6 +266,10 @@ const activeMarks = reactive({
 
 // ── AI 命令下拉 ──────────────────────────────────────────────
 const aiConfigStore = useAiConfigStore();
+const settingsStore = useSettingsStore();
+/** 内容悬浮菜单 / 表格悬浮菜单显隐（设置-编辑，缺省显示）。 */
+const showContentMenu = computed(() => settingsStore.settings.showBubbleMenu);
+const showTableMenu = computed(() => settingsStore.settings.showTableBubbleMenu);
 const aiMenuOpen = ref(false);
 const aiMenuRef = ref<HTMLElement | null>(null);
 const aiCommands = BUBBLE_MENU_AI_COMMANDS;
@@ -371,10 +376,11 @@ defineExpose({
     linkHref?: string,
     inTableFlag = false,
   ) {
-    visible.value = show;
+    inTable.value = inTableFlag;
+    // 对应悬浮菜单被设置关闭时整体隐藏，避免残留空浮层。
+    visible.value = show && (inTableFlag ? showTableMenu.value : showContentMenu.value);
     pos.left = left;
     pos.top = top;
-    inTable.value = inTableFlag;
     Object.assign(activeMarks, marks);
 
     // 同步「是否有选中文本」：AI 命令是选区类功能，下拉里据此提示。
