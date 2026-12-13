@@ -7,8 +7,8 @@
     @mousedown.prevent
     @click.stop
   >
-    <!-- 主工具栏 -->
-    <div class="bubble-menu-toolbar">
+    <!-- 主工具栏：光标位于表格中时隐藏（表格场景只显示表格工具条） -->
+    <div v-if="!inTable" class="bubble-menu-toolbar">
       <button :class="btnClass(activeMarks.bold)" title="加粗" @click="exec('bold')">
         <span class="font-bold text-lg">B</span>
       </button>
@@ -421,10 +421,15 @@ defineExpose({
 }
 
 .bubble-menu-table-bar {
+  flex-wrap: wrap;
+}
+
+/* 分隔线只在表格条紧跟主工具栏时绘制：表格场景主工具栏已隐藏，
+   不再命中，避免菜单顶部出现多余的横线。 */
+.bubble-menu-toolbar + .bubble-menu-table-bar {
   margin-top: 4px;
   padding-top: 4px;
   border-top: 1px solid var(--border-light);
-  flex-wrap: wrap;
 }
 
 .bubble-menu-table-bar .bubble-menu-btn {
