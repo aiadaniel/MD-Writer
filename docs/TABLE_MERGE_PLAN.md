@@ -12,16 +12,16 @@
 
 ## 2. 数据模型（ProseMirror 侧）
 
-保持**矩形网格**：所有行单元格数一致。单元格新增属性（`extensions/table.ts`）：
+采用 TipTap 官方 `mergeCells` 语义：覆盖格**从文档中删除**（行变短），渲染由
+`rowspan` 自然跨行。单元格属性（`extensions/table.ts`）：
 
 | 属性 | 默认 | 含义 |
 | --- | --- | --- |
 | `colspan` | 1 | 起始格跨列数 |
 | `rowspan` | 1 | 起始格跨行数 |
-| `covered` | false | 被合并区域覆盖的格子，DOM 侧隐藏 |
 
-- 起始格：`colspan>1` 或 `rowspan>1`，内容 = 各格文本拼接。
-- 覆盖格：`covered=true`，内容清空，渲染时 `display:none`。
+- 起始格：`colspan>1` 或 `rowspan>1`，内容 = 各格文本以 `\u0000` 拼接。
+- 覆盖格：解析时不建节点（行变短），序列化时按 rowspan/colspan 展开为矩形网格。
 - 这样 TipTap 的表格命令（增删行列）与序列化器都假设矩形，不会崩。
 
 ## 3. Markdown 存储格式
@@ -46,25 +46,26 @@
   `state.pluginData.tableMerge`。
 - **解析** `parser.ts`：`table_open` → `beginTableMerge`（cursor+1, row=-1）；
   `tr_open` → `nextTableRow`（row+1, col=0）；`th_open`/`td_open` → `nextCellMerge`
-  按 (row,col) 判定起始格 / 覆盖格，回填 `colspan/rowspan/covered`。
+  按 (row,col) 判定起始格 / 覆盖格，覆盖格不建节点（行变短），`tokenInterceptor`
+  跳过覆盖格内的 inline 内容。
 - **序列化** `serializer.ts` `table()`：遍历收集所有 `colspan>1||rowspan>1` 的起始格，
   生成 `tableMergeComment`；覆盖格强制空文本。
 
-## 5. 渲染与交互（ProseMirror 插件）
+## 5. 渲染与交互
 
-`extensions/table-merge-view.ts`：
-
-- **渲染**：`buildMergeDecorations` 用 `Decoration.node` 给 `covered` 单元格加
-  `display:none`；起始格的 `colspan/rowspan` 由 TipTap `renderHTML` 自然输出。
-- **交互**：`filterTransaction` 拦截把光标/选区落进覆盖格的事务。
+> **已废弃**：原计划用 `Decoration.node` 隐藏覆盖格 + `filterTransaction` 拦截光标。
+> 因实际采用「删除覆盖格」方案（§2），文档中不存在 covered 节点，此插件不需要。
+> 覆盖格的渲染由浏览器 `rowspan` 自然跨行完成。
 
 ## 6. 编辑命令
 
 `editor-commands.ts`：
 
-- `table.mergeCells`：`selectedCellRect` 计算选区矩形 → 起始格设 colspan/rowspan +
-  拼接文本，覆盖格 `covered=true` 并清空。
-- `table.splitCell`：光标所在起始格 colspan/rowspan 归 1，覆盖格 `covered=false`。
+- `table.mergeCells`：`selectedCellRect` 计算选区矩形（TextSelection 校验矩形完整性）
+  → 起始格设 colspan/rowspan + 拼接文本（`\u0000` 分隔），覆盖格从文档删除。
+- `table.splitCell`：光标所在起始格 colspan/rowspan 归 1，覆盖格重新插回文档。
+  文本按 `\u0000` 分隔还原；覆盖格类型按各行现有单元格判定（支持多行表头）。
+- `autoSplitMerges`：增删列/行前自动拆分与目标列/行相交的合并区域。
 - `canRunTableCommand` 接入两命令可用性。
 - 悬浮菜单 `BubbleMenu.vue` 表格工具条新增「合并 / 拆分」按钮。
 
@@ -84,5 +85,6 @@
 ## 9. 已知限制
 
 - 拆分后覆盖格内容不还原（合并时已清空），拆分后各格为空。
-- 合并表格上执行 TipTap 增删列命令可能破坏合并区域（未做联动保护）。
-- 覆盖格仅靠 `filterTransaction` 拦截键盘导航，极端情况仍可能进入。
+- 增删列/行已实现自动拆分相交的合并区域（`autoSplitMerges`），但极复杂的嵌套
+  合并场景仍需手动拆分后操作。
+- 合并文本用 `\u0000`（NUL）作分隔符，若用户内容含 NUL 字符（极罕见）仍可能冲突。

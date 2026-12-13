@@ -1,5 +1,7 @@
 import type { Editor as TiptapEditor } from '@tiptap/vue-3';
 import type { Node as PMNode } from '@tiptap/pm/model';
+import type { EditorState } from '@tiptap/pm/state';
+import { CellSelection } from '@tiptap/pm/tables';
 import { collapseAllHeadings, expandAllHeadings } from './extensions/heading-fold';
 
 export interface BubbleMenuActionData {
@@ -154,7 +156,9 @@ interface CellRect {
   colEnd: number;
 }
 
-/** 计算选区覆盖的单元格矩形；不在表格内或未选中多格时返回 null。 */
+/** 计算选区覆盖的单元格矩形；不在表格内或未选中多格时返回 null。
+ *  对 TextSelection（键盘选区）额外校验矩形内所有格子均被选区覆盖，
+ *  避免把 bounding box 内未选中的格子一并合并。 */
 function selectedCellRect(editor: TiptapEditor): CellRect | null {
   const { state } = editor;
   const { empty } = state.selection;
@@ -178,12 +182,8 @@ function selectedCellRect(editor: TiptapEditor): CellRect | null {
   const tableStart = $from.before(tableDepth);
   const tableNode = $from.node(tableDepth);
 
-  let rowStart = Infinity;
-  let rowEnd = -Infinity;
-  let colStart = Infinity;
-  let colEnd = -Infinity;
-
-  // 遍历表格所有行/单元格，收集与任意选区 range 相交的格子行列范围
+  // 收集每个格子的 doc 位置范围与逻辑行列
+  const cellMap: Array<{ start: number; end: number; row: number; col: number }> = [];
   let rowIndex = 0;
   let rowOffset = 0;
   tableNode.forEach((rowNode) => {
@@ -192,15 +192,7 @@ function selectedCellRect(editor: TiptapEditor): CellRect | null {
     rowNode.forEach((cellNode) => {
       const cellStart = tableStart + 1 + rowOffset + 1 + colOffset;
       const cellEnd = cellStart + cellNode.nodeSize;
-      for (const range of ranges) {
-        if (cellStart < range.$to.pos && cellEnd > range.$from.pos) {
-          rowStart = Math.min(rowStart, rowIndex);
-          rowEnd = Math.max(rowEnd, rowIndex);
-          colStart = Math.min(colStart, colIdx);
-          colEnd = Math.max(colEnd, colIdx);
-          break;
-        }
-      }
+      cellMap.push({ start: cellStart, end: cellEnd, row: rowIndex, col: colIdx });
       colOffset += cellNode.nodeSize;
       colIdx += 1;
     });
@@ -208,7 +200,42 @@ function selectedCellRect(editor: TiptapEditor): CellRect | null {
     rowIndex += 1;
   });
 
+  // 求与任意选区 range 相交的格子 bounding box
+  let rowStart = Infinity;
+  let rowEnd = -Infinity;
+  let colStart = Infinity;
+  let colEnd = -Infinity;
+  for (const cell of cellMap) {
+    for (const range of ranges) {
+      if (cell.start < range.$to.pos && cell.end > range.$from.pos) {
+        rowStart = Math.min(rowStart, cell.row);
+        rowEnd = Math.max(rowEnd, cell.row);
+        colStart = Math.min(colStart, cell.col);
+        colEnd = Math.max(colEnd, cell.col);
+        break;
+      }
+    }
+  }
+
   if (rowStart > rowEnd || colStart > colEnd) return null;
+
+  // TextSelection 校验：矩形内每个格子都必须被选区覆盖
+  // CellSelection 的 ranges 天然覆盖矩形内所有格子，无需校验
+  const isCellSelection = state.selection instanceof CellSelection;
+  if (!isCellSelection) {
+    for (const cell of cellMap) {
+      if (cell.row < rowStart || cell.row > rowEnd || cell.col < colStart || cell.col > colEnd) continue;
+      let covered = false;
+      for (const range of ranges) {
+        if (cell.start < range.$to.pos && cell.end > range.$from.pos) {
+          covered = true;
+          break;
+        }
+      }
+      if (!covered) return null;
+    }
+  }
+
   return { tableStart, tableDepth, rowStart, colStart, rowEnd, colEnd };
 }
 
@@ -249,7 +276,8 @@ function mergeSelectedCells(editor: TiptapEditor): boolean {
     });
     r += 1;
   });
-  const mergedText = cellTexts.filter((t) => t.trim().length > 0).join(' ');
+  // 用 \u0000（NUL）作分隔符，避免单元格内容含空格时拆分还原有损
+  const mergedText = cellTexts.filter((t) => t.trim().length > 0).join('\u0000');
 
   // 2) 构建新表格：起始格带 colspan/rowspan + 合并文本；区域内其它格删除；
   //    区域外原样保留
@@ -292,6 +320,174 @@ function mergeSelectedCells(editor: TiptapEditor): boolean {
 }
 
 /**
+ * 拆分 tableNode 中 cellNode 所在的合并区域，返回新表格节点。
+ * 起始格 colspan/rowspan 归 1、文本取回第一段；覆盖格重新插回文档。
+ */
+function splitCellInTable(
+  tableNode: PMNode,
+  cellNode: PMNode,
+  state: EditorState,
+): PMNode {
+  const colspan = cellNode.attrs.colspan ?? 1;
+  const rowspan = cellNode.attrs.rowspan ?? 1;
+
+  // 定位起始格的（行, 逻辑列）。逻辑列按各格 colspan 累加（合并后行变短，
+  // 物理索引不再等于逻辑列）。
+  let startRow = -1;
+  let startCol = -1;
+  for (let ri = 0; ri < tableNode.childCount && startRow < 0; ri += 1) {
+    const rowNode = tableNode.child(ri);
+    let col = 0;
+    for (let ci = 0; ci < rowNode.childCount; ci += 1) {
+      const cell = rowNode.child(ci);
+      if (cell === cellNode) {
+        startRow = ri;
+        startCol = col;
+        break;
+      }
+      col += cell.attrs.colspan ?? 1;
+    }
+  }
+  if (startRow < 0) return tableNode;
+
+  // 预计算每行的单元格类型：仅当行内存在 tableHeader 单元格时才是表头行。
+  // 整行被覆盖（无单元格）时默认为 tableCell（body row），因为被 rowspan
+  // 覆盖的下方行通常是正文行而非表头行。
+  const rowCellType: PMNode[] = [];
+  for (let ri = 0; ri < tableNode.childCount; ri += 1) {
+    const rowNode = tableNode.child(ri);
+    let isHeader = false;
+    for (let ci = 0; ci < rowNode.childCount; ci += 1) {
+      if (rowNode.child(ci).type.name === 'tableHeader') { isHeader = true; break; }
+    }
+    rowCellType.push(isHeader ? state.schema.nodes.tableHeader : state.schema.nodes.tableCell);
+  }
+
+  const makeCell = (text: string, row: number) => {
+    const type = rowCellType[row] ?? state.schema.nodes.tableCell;
+    return type.create(null, [
+      text ? state.schema.nodes.paragraph.create(null, [state.schema.text(text)]) : state.schema.nodes.paragraph.create(),
+    ]);
+  };
+  // 合并时各格文本以 \u0000 拼接，拆分时按同分隔符还原（NUL 字符不会出现在正常文本中）
+  const parts = cellNode.textContent.split('\u0000');
+  let partIdx = 1;
+
+  // 重建整张表：区域内起始列插入覆盖格，起始格属性归 1、文本取回第一段
+  const newRows: PMNode[] = [];
+  for (let r = 0; r < tableNode.childCount; r += 1) {
+    const rowNode = tableNode.child(r);
+    const newCells: PMNode[] = [];
+    let col = 0;
+    let inserted = false;
+    const inRegion = r >= startRow && r < startRow + rowspan;
+    for (let c = 0; c < rowNode.childCount; c += 1) {
+      const cell = rowNode.child(c);
+      if (inRegion && col === startCol && !inserted) {
+        inserted = true;
+        if (cell === cellNode) {
+          newCells.push(
+            cell.type.create(
+              { ...cell.attrs, colspan: 1, rowspan: 1 },
+              parts[0]
+                ? [state.schema.nodes.paragraph.create(null, [state.schema.text(parts[0])])]
+                : [state.schema.nodes.paragraph.create()],
+            ),
+          );
+          for (let k = 1; k < colspan; k += 1) newCells.push(makeCell(parts[partIdx++] ?? '', r));
+          col += colspan;
+        } else {
+          for (let k = 0; k < colspan; k += 1) newCells.push(makeCell(parts[partIdx++] ?? '', r));
+          newCells.push(cell);
+          col += cell.attrs.colspan ?? 1;
+        }
+      } else {
+        newCells.push(cell);
+        col += cell.attrs.colspan ?? 1;
+      }
+    }
+    if (inRegion && !inserted) {
+      for (let k = 0; k < colspan; k += 1) newCells.push(makeCell(parts[partIdx++] ?? '', r));
+    }
+    newRows.push(rowNode.type.create(rowNode.attrs, newCells));
+  }
+
+  return tableNode.type.create(tableNode.attrs, newRows);
+}
+
+/**
+ * 查找表格中第一个与目标列（或行）相交的合并起始格。
+ * 返回 { tableNode, cellNode } 或 null。
+ */
+function findMergeIntersecting(
+  tableNode: PMNode,
+  target: { type: 'column' | 'row'; index: number },
+): { tableNode: PMNode; cellNode: PMNode } | null {
+  let r = 0;
+  let found: PMNode | null = null;
+  tableNode.forEach((rowNode) => {
+    let c = 0;
+    rowNode.forEach((cellNode) => {
+      const cs = cellNode.attrs.colspan ?? 1;
+      const rs = cellNode.attrs.rowspan ?? 1;
+      if (cs > 1 || rs > 1) {
+        const intersectsCol = c <= target.index && target.index < c + cs;
+        const intersectsRow = r <= target.index && target.index < r + rs;
+        if ((target.type === 'column' && intersectsCol) || (target.type === 'row' && intersectsRow)) {
+          found = cellNode;
+        }
+      }
+      c += cs;
+    });
+    r += 1;
+  });
+  return found ? { tableNode, cellNode: found } : null;
+}
+
+/**
+ * 增删列/行前，自动拆分与目标列（或行）相交的合并区域。
+ * 拆分后表格恢复矩形网格，TipTap 内置命令可安全执行。
+ * 返回是否执行了拆分。
+ */
+function autoSplitMerges(
+  editor: TiptapEditor,
+  target: { type: 'column' | 'row'; index: number },
+): boolean {
+  const { state } = editor;
+  const { $from } = state.selection;
+
+  let tableDepth = -1;
+  for (let d = $from.depth; d > 0; d--) {
+    if ($from.node(d).type.name === 'table') { tableDepth = d; break; }
+  }
+  if (tableDepth < 0 || $from.depth < tableDepth + 2) return false;
+
+  const tableStart = $from.before(tableDepth);
+  let anySplit = false;
+
+  // 循环拆分：每次拆分后表格结构变化，需重新查找下一个相交区域
+  for (let i = 0; i < 50; i++) {
+    const tableNode = $from.node(tableDepth);
+    const found = findMergeIntersecting(tableNode, target);
+    if (!found) break;
+
+    const newTable = splitCellInTable(found.tableNode, found.cellNode, state);
+    if (newTable === found.tableNode) break; // 无变化
+
+    const tr = state.tr.replaceWith(
+      tableStart,
+      tableStart + found.tableNode.nodeSize,
+      newTable,
+    );
+    if (!tr.docChanged) break;
+    editor.view.dispatch(tr);
+    anySplit = true;
+  }
+
+  return anySplit;
+}
+
+/**
  * 拆分光标所在的合并单元格。
  *
  * 起始格 colspan/rowspan 归 1；因合并时被删除的覆盖格需要**重新插回**文档
@@ -323,79 +519,7 @@ function splitMergedCell(editor: TiptapEditor): boolean {
   const rowspan = cellNode.attrs.rowspan ?? 1;
   if (colspan <= 1 && rowspan <= 1) return false; // 未合并
 
-  // 定位起始格的（行, 逻辑列）。逻辑列按各格 colspan 累加（合并后行变短，
-  // 物理索引不再等于逻辑列）。
-  let startRow = -1;
-  let startCol = -1;
-  for (let ri = 0; ri < tableNode.childCount && startRow < 0; ri += 1) {
-    const rowNode = tableNode.child(ri);
-    let col = 0;
-    for (let ci = 0; ci < rowNode.childCount; ci += 1) {
-      const cell = rowNode.child(ci);
-      if (cell === cellNode) {
-        startRow = ri;
-        startCol = col;
-        break;
-      }
-      col += cell.attrs.colspan ?? 1;
-    }
-  }
-  if (startRow < 0) return false;
-
-  // 覆盖格类型：GFM 表头行（第 0 行）用 th，其余用 td
-  const makeCell = (text: string, row: number) => {
-    const type =
-      row === 0 ? state.schema.nodes.tableHeader : state.schema.nodes.tableCell;
-    return type.create(null, [
-      text ? state.schema.nodes.paragraph.create(null, [state.schema.text(text)]) : state.schema.nodes.paragraph.create(),
-    ]);
-  };
-  // 合并时各格文本以空格拼接，拆分时按同分隔符还原（单空格文本可无损往返）
-  const parts = cellNode.textContent.split(' ');
-  let partIdx = 1;
-
-  // 重建整张表：区域内起始列插入覆盖格，起始格属性归 1、文本取回第一段
-  const newRows: PMNode[] = [];
-  for (let r = 0; r < tableNode.childCount; r += 1) {
-    const rowNode = tableNode.child(r);
-    const newCells: PMNode[] = [];
-    let col = 0;
-    let inserted = false;
-    const inRegion = r >= startRow && r < startRow + rowspan;
-    for (let c = 0; c < rowNode.childCount; c += 1) {
-      const cell = rowNode.child(c);
-      if (inRegion && col === startCol && !inserted) {
-        inserted = true;
-        if (cell === cellNode) {
-          // 起始格：属性归 1，文本取回第一段
-          newCells.push(
-            cell.type.create(
-              { ...cell.attrs, colspan: 1, rowspan: 1 },
-              parts[0]
-                ? [state.schema.nodes.paragraph.create(null, [state.schema.text(parts[0])])]
-                : [state.schema.nodes.paragraph.create()],
-            ),
-          );
-          for (let k = 1; k < colspan; k += 1) newCells.push(makeCell(parts[partIdx++] ?? '', r));
-          col += colspan;
-        } else {
-          for (let k = 0; k < colspan; k += 1) newCells.push(makeCell(parts[partIdx++] ?? '', r));
-          newCells.push(cell);
-          col += cell.attrs.colspan ?? 1;
-        }
-      } else {
-        newCells.push(cell);
-        col += cell.attrs.colspan ?? 1;
-      }
-    }
-    // 整行都被覆盖（物理无单元格）：补插入覆盖格
-    if (inRegion && !inserted) {
-      for (let k = 0; k < colspan; k += 1) newCells.push(makeCell(parts[partIdx++] ?? '', r));
-    }
-    newRows.push(rowNode.type.create(rowNode.attrs, newCells));
-  }
-
-  const newTable = tableNode.type.create(tableNode.attrs, newRows);
+  const newTable = splitCellInTable(tableNode, cellNode, state);
   const tr = state.tr.replaceWith(
     tableStart,
     tableStart + tableNode.nodeSize,
@@ -404,6 +528,34 @@ function splitMergedCell(editor: TiptapEditor): boolean {
   if (!tr.docChanged) return false;
   editor.view.dispatch(tr);
   return true;
+}
+
+/** 获取光标所在单元格的（行, 逻辑列）；不在表格内时返回 null。 */
+function getCurrentCellColRow(editor: TiptapEditor): { row: number; col: number } | null {
+  const { $from } = editor.state.selection;
+  let tableDepth = -1;
+  for (let d = $from.depth; d > 0; d--) {
+    if ($from.node(d).type.name === 'table') { tableDepth = d; break; }
+  }
+  if (tableDepth < 0 || $from.depth < tableDepth + 2) return null;
+
+  const tableNode = $from.node(tableDepth);
+  let row = -1;
+  let col = -1;
+  let r = 0;
+  tableNode.forEach((rowNode) => {
+    let c = 0;
+    rowNode.forEach((cellNode) => {
+      if (r === $from.index(tableDepth + 1) && c === $from.index(tableDepth + 2)) {
+        row = r;
+        col = c;
+      }
+      c += cellNode.attrs.colspan ?? 1;
+    });
+    r += 1;
+  });
+  if (row < 0) return null;
+  return { row, col };
 }
 
 export function runBubbleMenuAction(
@@ -455,25 +607,43 @@ export function runBubbleMenuAction(
         convertSelectionToCodeBlock(editor);
       }
       break;
-    // ── 表格列/行操作 ──
-    case 'table.addColumnBefore':
+    // ── 表格列/行操作（增删前自动拆分相交的合并区域）──
+    case 'table.addColumnBefore': {
+      const cr = getCurrentCellColRow(editor);
+      if (cr) autoSplitMerges(editor, { type: 'column', index: cr.col });
       chain.addColumnBefore().run();
       break;
-    case 'table.addColumnAfter':
+    }
+    case 'table.addColumnAfter': {
+      const cr = getCurrentCellColRow(editor);
+      if (cr) autoSplitMerges(editor, { type: 'column', index: cr.col + 1 });
       chain.addColumnAfter().run();
       break;
-    case 'table.deleteColumn':
+    }
+    case 'table.deleteColumn': {
+      const cr = getCurrentCellColRow(editor);
+      if (cr) autoSplitMerges(editor, { type: 'column', index: cr.col });
       chain.deleteColumn().run();
       break;
-    case 'table.addRowBefore':
+    }
+    case 'table.addRowBefore': {
+      const cr = getCurrentCellColRow(editor);
+      if (cr) autoSplitMerges(editor, { type: 'row', index: cr.row });
       chain.addRowBefore().run();
       break;
-    case 'table.addRowAfter':
+    }
+    case 'table.addRowAfter': {
+      const cr = getCurrentCellColRow(editor);
+      if (cr) autoSplitMerges(editor, { type: 'row', index: cr.row + 1 });
       chain.addRowAfter().run();
       break;
-    case 'table.deleteRow':
+    }
+    case 'table.deleteRow': {
+      const cr = getCurrentCellColRow(editor);
+      if (cr) autoSplitMerges(editor, { type: 'row', index: cr.row });
       chain.deleteRow().run();
       break;
+    }
     case 'table.toggleHeaderColumn':
       chain.toggleHeaderColumn().run();
       break;

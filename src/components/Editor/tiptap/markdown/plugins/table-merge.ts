@@ -134,7 +134,7 @@ export function clearTableMerge(state: MarkdownParseState): void {
  * 的起始格。无合并返回空串。用结构化类型避免依赖具体 PMNode 类型，便于纯函数单测。
  */
 export function tableMergeComment(
-  rows: Array<Array<{ colspan?: unknown; rowspan?: unknown }>>,
+  rows: Array<Array<{ colspan?: number; rowspan?: number }>>,
 ): string {
   const parts: string[] = [];
   rows.forEach((cells, r) => {

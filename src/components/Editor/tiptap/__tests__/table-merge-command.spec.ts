@@ -85,7 +85,7 @@ describe('表格合并命令（真实编辑器）', () => {
     const newTable = editor.state.doc.firstChild!;
     const rows = cellSummary(newTable);
     // 起始格 colspan=2 合并 A+B；B 格被删除（行变短）
-    expect(rows[0]).toBe('tableHeader(rs=1,cs=2):"A B"');
+    expect(rows[0]).toBe('tableHeader(rs=1,cs=2):"A\u0000B"');
     expect(rows[1]).toBe('tableCell(rs=1,cs=1):"C" | tableCell(rs=1,cs=1):"D"');
 
     editor.destroy();
@@ -107,7 +107,7 @@ describe('表格合并命令（真实编辑器）', () => {
     const newTable = editor.state.doc.firstChild!;
     const rows = cellSummary(newTable);
     // 起始格 rowspan=2 合并 A+C；C 格被删除，row1 只剩 D
-    expect(rows[0]).toBe('tableHeader(rs=2,cs=1):"A C" | tableHeader(rs=1,cs=1):"B"');
+    expect(rows[0]).toBe('tableHeader(rs=2,cs=1):"A\u0000C" | tableHeader(rs=1,cs=1):"B"');
     expect(rows[1]).toBe('tableCell(rs=1,cs=1):"D"');
 
     editor.destroy();
@@ -126,7 +126,7 @@ describe('表格合并命令（真实编辑器）', () => {
 
     const newTable = editor.state.doc.firstChild!;
     const rows = cellSummary(newTable);
-    expect(rows[0]).toBe('tableHeader(rs=1,cs=2):"A B"');
+    expect(rows[0]).toBe('tableHeader(rs=1,cs=2):"A\u0000B"');
 
     editor.destroy();
     div.remove();
