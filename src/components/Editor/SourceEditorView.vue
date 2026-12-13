@@ -351,10 +351,35 @@ function insertPlainText(text: string) {
   emitCursor();
 }
 
+/** 当前 textarea 选区文本（工具栏「复制 / 剪切」在源码模式下取用）。 */
+function getSelectedText(): string {
+  const ta = textareaRef.value;
+  if (!ta) return '';
+  return ta.value.slice(ta.selectionStart, ta.selectionEnd);
+}
+
+/** 删除 textarea 当前选区（工具栏「剪切」）；返回是否真的删除了内容。 */
+function deleteSelection(): boolean {
+  const ta = textareaRef.value;
+  if (!ta) return false;
+  const start = ta.selectionStart;
+  const end = ta.selectionEnd;
+  if (start === end) return false;
+  ta.setRangeText('', start, end, 'end');
+  ta.focus({ preventScroll: true });
+  emit('update-content', ta.value);
+  currentLine.value = ta.value.slice(0, ta.selectionStart).split('\n').length;
+  syncScroll();
+  emitCursor();
+  return true;
+}
+
 defineExpose({
   gotoLine: (line: number, column?: number, matchLen?: number) =>
     gotoLine(line, column, matchLen),
   insertPlainText: (text: string) => insertPlainText(text),
+  getSelectedText: () => getSelectedText(),
+  deleteSelection: () => deleteSelection(),
   getTotalLines: () => Math.max(1, props.content.split('\n').length),
   getCurrentLine: () => currentLine.value,
 });

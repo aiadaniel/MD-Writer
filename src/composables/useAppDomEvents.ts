@@ -39,6 +39,16 @@ export interface AppDomEventsOptions {
   insertPlainText: (text: string) => boolean | Promise<boolean>;
 }
 
+/** 剪贴板类命令：它们在「可编辑区域内」必须让位给原生行为。 */
+const NATIVE_CLIPBOARD_COMMANDS = new Set(['edit.copy', 'edit.cut', 'edit.paste']);
+
+/** 事件目标是否落在可编辑区域（编辑器正文、输入框、任意 contenteditable）。 */
+function isEditableTarget(target: HTMLElement | null): boolean {
+  if (!target) return false;
+  if (target.isContentEditable) return true;
+  return Boolean(target.closest('.tiptap-editor, input, textarea, [contenteditable="true"]'));
+}
+
 export function useAppDomEvents(options: AppDomEventsOptions) {
   /** 当前 DOM 选区是否位于编辑器内部（用于排除在 AI 面板等区域拖选后复制）。 */
   function isSelectionInsideEditor(view: { dom?: HTMLElement }): boolean {
@@ -166,6 +176,13 @@ export function useAppDomEvents(options: AppDomEventsOptions) {
         target?.closest('.tiptap-editor') &&
         (command.id === 'editor.undo' || command.id === 'editor.redo')
       ) {
+        return;
+      }
+
+      // 剪贴板命令只服务「焦点不在可编辑区域」的入口（工具栏 / 菜单 / 面板）。
+      // 在编辑器或输入框里必须放行原生 ⌘C / ⌘X / ⌘V —— 富文本、图片粘贴与
+      // 输入框自身的剪切板行为都比异步读纯文本完整。
+      if (NATIVE_CLIPBOARD_COMMANDS.has(command.id) && isEditableTarget(target)) {
         return;
       }
 

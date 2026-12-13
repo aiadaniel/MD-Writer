@@ -51,6 +51,8 @@ function createDispatcher() {
   const openGotoLine = vi.fn();
   const openWorkspaceSearch = vi.fn();
   const insertPlainText = vi.fn(async () => true);
+  const copySelection = vi.fn(async () => true);
+  const cutSelection = vi.fn(async () => true);
   const toggleFocusMode = vi.fn();
   const showAbout = vi.fn();
   const toggleFullscreen = vi.fn();
@@ -92,6 +94,8 @@ function createDispatcher() {
     openGotoLine,
     openWorkspaceSearch,
     insertPlainText,
+    copySelection,
+    cutSelection,
     toggleFocusMode,
     showAbout,
     toggleFullscreen,
@@ -135,6 +139,8 @@ function createDispatcher() {
       openGotoLine,
       openWorkspaceSearch,
       insertPlainText,
+      copySelection,
+      cutSelection,
       toggleFocusMode,
       showAbout,
       toggleFullscreen,
@@ -188,6 +194,21 @@ describe('useCommandDispatcher', () => {
     await expect(dispatcher.executeCommand('view.showOutline', 'palette')).resolves.toBe(true);
     expect(state.isOutlineOpen.value).toBe(true);
   });
+
+  it('routes clipboard commands to the shared selection handlers', async () => {
+    const { dispatcher, spies } = createDispatcher();
+
+    await expect(dispatcher.executeCommand('edit.copy', 'ui')).resolves.toBe(true);
+    expect(spies.copySelection).toHaveBeenCalled();
+
+    await expect(dispatcher.executeCommand('edit.cut', 'ui')).resolves.toBe(true);
+    expect(spies.cutSelection).toHaveBeenCalled();
+
+    // 剪贴板插件只有纯文本读取，粘贴走 insertPlainText 的 Markdown 解析插入。
+    await expect(dispatcher.executeCommand('edit.paste', 'ui')).resolves.toBe(true);
+    expect(spies.insertPlainText).toHaveBeenCalledWith('粘贴的文本');
+  });
+
 
   it('handles every registered app command', async () => {
     const { dispatcher, spies, state } = createDispatcher();
@@ -250,6 +271,8 @@ describe('useCommandDispatcher', () => {
       openGotoLine: vi.fn(),
       openWorkspaceSearch: vi.fn(),
       insertPlainText: vi.fn(async () => true),
+      copySelection: vi.fn(async () => true),
+      cutSelection: vi.fn(async () => true),
       toggleFocusMode: vi.fn(),
       showAbout: vi.fn(),
       toggleFullscreen: vi.fn(),
@@ -301,6 +324,8 @@ describe('useCommandDispatcher', () => {
       openGotoLine: vi.fn(),
       openWorkspaceSearch: vi.fn(),
       insertPlainText: vi.fn(async () => true),
+      copySelection: vi.fn(async () => true),
+      cutSelection: vi.fn(async () => true),
       toggleFocusMode: vi.fn(),
       showAbout: vi.fn(),
       toggleFullscreen: vi.fn(),

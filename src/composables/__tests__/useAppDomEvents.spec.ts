@@ -134,11 +134,12 @@ describe('useAppDomEvents plain-text paste', () => {
     options: {
       isSourceMode?: boolean;
       executeCommand?: (commandId: string, source: 'shortcut') => Promise<boolean>;
+      commandId?: string;
     } = {},
   ) {
     const insertPlainText = vi.fn(async () => true);
     const isSourceMode = ref(options.isSourceMode ?? false);
-    const pastePlain = { id: 'edit.pastePlainText' } as never;
+    const command = { id: options.commandId ?? 'edit.pastePlainText' } as never;
     const executeCommand = options.executeCommand ?? vi.fn(async () => false);
 
     const api = useAppDomEvents({
@@ -148,7 +149,7 @@ describe('useAppDomEvents plain-text paste', () => {
       isFullscreenPreview: ref(false),
       isFocusMode: () => false,
       customShortcuts: () => ({}),
-      findCommandByShortcut: () => pastePlain,
+      findCommandByShortcut: () => command,
       executeCommand,
       clearFullscreenPreview: () => {},
       toggleFocusMode: () => {},
@@ -249,5 +250,78 @@ describe('useAppDomEvents plain-text paste', () => {
     expect(executeCommand).toHaveBeenCalledWith('edit.pastePlainText', 'shortcut');
     api.onPaste(fakePasteEvent('text', container).event);
     expect(insertPlainText).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * 剪贴板快捷键（⌘C / ⌘X / ⌘V）回归：
+ * 可编辑区域内必须让位给原生行为（富文本、图片粘贴、输入框自身的剪贴板语义），
+ * 只有焦点不在编辑器 / 输入框时（例如刚点过工具栏按钮）才由命令接管。
+ */
+describe('useAppDomEvents clipboard shortcuts', () => {
+  function dispatch(commandId: string, key: string, target: HTMLElement) {
+    const executeCommand = vi.fn(async () => true);
+    const api = useAppDomEvents({
+      editorRef: ref(null),
+      activeViewMode: ref<'editor' | 'image'>('editor'),
+      isSourceMode: ref(false),
+      isFullscreenPreview: ref(false),
+      isFocusMode: () => false,
+      customShortcuts: () => ({}),
+      findCommandByShortcut: () => ({ id: commandId }) as never,
+      executeCommand,
+      clearFullscreenPreview: () => {},
+      toggleFocusMode: () => {},
+      showImagePasteWarning: () => {},
+      insertPlainText: async () => true,
+    });
+    const event = {
+      key,
+      metaKey: true,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      target,
+      preventDefault: vi.fn(),
+    } as unknown as KeyboardEvent;
+    return { api, event, executeCommand };
+  }
+
+  it('lets native copy handle selections inside the editor', async () => {
+    const container = document.createElement('div');
+    container.className = 'tiptap-editor';
+    document.body.appendChild(container);
+
+    const { api, event, executeCommand } = dispatch('edit.copy', 'c', container);
+    await api.handleKeyDown(event);
+
+    expect(executeCommand).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it('lets native cut/paste handle events from text inputs', async () => {
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+
+    const cut = dispatch('edit.cut', 'x', input);
+    await cut.api.handleKeyDown(cut.event);
+    expect(cut.executeCommand).not.toHaveBeenCalled();
+    expect(cut.event.preventDefault).not.toHaveBeenCalled();
+
+    const paste = dispatch('edit.paste', 'v', input);
+    await paste.api.handleKeyDown(paste.event);
+    expect(paste.executeCommand).not.toHaveBeenCalled();
+    expect(paste.event.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it('runs the clipboard command when focus is outside editable areas', async () => {
+    const button = document.createElement('button');
+    document.body.appendChild(button);
+
+    const { api, event, executeCommand } = dispatch('edit.copy', 'c', button);
+    await api.handleKeyDown(event);
+
+    expect(executeCommand).toHaveBeenCalledWith('edit.copy', 'shortcut');
+    expect(event.preventDefault).toHaveBeenCalled();
   });
 });

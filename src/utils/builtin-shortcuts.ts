@@ -26,10 +26,9 @@ export function getBuiltinShortcutGroups(): BuiltinShortcutGroup[] {
     { id: 'builtin.outdent', description: '行反缩进', shortcut: 'Shift-Tab' },
   ];
 
+  // 剪切 / 复制 / 粘贴已升格为命令表里的可自定义命令（edit.cut / edit.copy / edit.paste），
+  // 这里不再重复列出，避免帮助弹窗里同一个键位出现两次。
   const systemItems: BuiltinShortcutItem[] = [
-    { id: 'system.cut', description: '剪切', shortcut: 'Mod-x' },
-    { id: 'system.copy', description: '复制', shortcut: 'Mod-c' },
-    { id: 'system.paste', description: '粘贴', shortcut: 'Mod-v' },
     { id: 'system.selectAll', description: '全选', shortcut: 'Mod-a' },
   ];
   if (isMac) {

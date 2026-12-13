@@ -42,6 +42,10 @@ export interface CommandDispatcherOptions {
   /** 把一段纯文本按 Markdown 结构插入当前视图（编辑 / 阅读 / 源码）。
    *  菜单与命令面板无法同步读取剪贴板，由这里异步读取后调用。 */
   insertPlainText: (text: string) => boolean | Promise<boolean>;
+  /** 复制当前选区（Markdown 口径，与编辑器内 ⌘C 一致）；无选区返回 false。 */
+  copySelection: () => boolean | Promise<boolean>;
+  /** 剪切当前选区：写入剪贴板后删除；无选区返回 false。 */
+  cutSelection: () => boolean | Promise<boolean>;
   toggleFocusMode: () => void | Promise<void>;
   showAbout: () => void | Promise<void>;
   toggleFullscreen: () => void | Promise<void>;
@@ -190,6 +194,20 @@ export function useCommandDispatcher(options: CommandDispatcherOptions) {
       case 'workspace.search':
         options.openWorkspaceSearch();
         return true;
+      case 'edit.copy':
+        return await options.copySelection();
+      case 'edit.cut':
+        return await options.cutSelection();
+      case 'edit.paste': {
+        // 剪贴板插件只提供纯文本读取（无 text/html），因此「粘贴」与「纯文本粘贴」
+        // 共用同一插入实现；区别只在入口 —— 前者是工具栏 / 菜单 / 面板，
+        // 后者还有 ⌘⇧V 的原生 paste 事件路径（能同步读到 clipboardData）。
+        const text = await readText();
+        if (!text) {
+          return false;
+        }
+        return await options.insertPlainText(text);
+      }
       case 'edit.pastePlainText': {
         const text = await readText();
         if (!text) {

@@ -1209,6 +1209,23 @@ defineExpose({
     lastSyncedContent = nextContent;
     return true;
   },
+  /** 删除当前选区（含失焦后记忆的选区），供工具栏「剪切」使用。
+   *  与 insertMarkdown 同口径：属于用户编辑动作，立即同步落库，避免脏标滞后。 */
+  deleteSelection: (): boolean => {
+    const ed = editor.value;
+    if (!ed) return false;
+    const range = resolveSelectionRange(ed);
+    if (!range) return false;
+    ed.chain().focus().deleteRange({ from: range.from, to: range.to }).run();
+    // 记忆范围已消费，清除以免影响后续操作。
+    lastNonEmptySelection = null;
+
+    const nextContent = serializeMarkdown(ed.state.doc);
+    tabsStore.markUserEdit(props.tabId);
+    tabsStore.updateContent(props.tabId, nextContent);
+    lastSyncedContent = nextContent;
+    return true;
+  },
   hasFocus: () => editor.value?.isFocused ?? false,
   focus: () => {
     editor.value?.commands.focus('end');

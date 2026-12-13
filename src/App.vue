@@ -13,6 +13,7 @@ import { useTabsSession } from './composables/useTabsSession';
 import { useMenuEvents } from './composables/useMenuEvents';
 import { useMenuShortcutsSync } from './composables/useMenuShortcutsSync';
 import { syncTableMenuState } from './services/tauri/window';
+import { writeText } from './services/tauri/clipboard';
 import { isMac } from './utils/platform';
 import { TABLE_MENU_COMMANDS } from './commands/menu-presets';
 import { usePanelResize, PANEL_WIDTH_LIMITS } from './composables/usePanelResize';
@@ -836,6 +837,51 @@ async function insertPlainText(text: string): Promise<boolean> {
   return (await activeEditorRef.value?.insertMarkdown?.(text)) ?? false;
 }
 
+// ── 复制 / 剪切（工具栏、菜单、命令面板）────────────────────────
+// 编辑器内的 ⌘C / ⌘X 仍走原生路径（useAppDomEvents 的 copy 拦截改写成 Markdown）；
+// 这里服务于「焦点不在编辑器」的入口，选区取的是编辑器记忆的最近非空选区。
+function getSelectionText(): string {
+  if (isSourceMode.value) {
+    return activeSourceEditorRef.value?.getSelectedText?.() ?? '';
+  }
+  if (activeViewMode.value !== 'editor') {
+    return '';
+  }
+  return activeEditorRef.value?.getSelectionMarkdown?.() ?? '';
+}
+
+async function copySelection(): Promise<boolean> {
+  const text = getSelectionText();
+  if (!text) {
+    return false;
+  }
+  try {
+    await writeText(text);
+  } catch (error) {
+    console.warn('复制到剪贴板失败', error);
+    return false;
+  }
+  return true;
+}
+
+async function cutSelection(): Promise<boolean> {
+  const text = getSelectionText();
+  if (!text) {
+    return false;
+  }
+  // 先写剪贴板再删除：写盘失败时不会把内容吃掉。
+  try {
+    await writeText(text);
+  } catch (error) {
+    console.warn('剪切写入剪贴板失败', error);
+    return false;
+  }
+  if (isSourceMode.value) {
+    return activeSourceEditorRef.value?.deleteSelection?.() ?? false;
+  }
+  return activeEditorRef.value?.deleteSelection?.() ?? false;
+}
+
 function showAbout() {
   isAboutModalOpen.value = true;
 }
@@ -869,6 +915,8 @@ const { executeCommand } = useCommandDispatcher({
   openGotoLine,
   openWorkspaceSearch,
   insertPlainText,
+  copySelection,
+  cutSelection,
   toggleFocusMode: () => settingsStore.toggleFocusMode(),
   toggleOutline,
   showAbout,

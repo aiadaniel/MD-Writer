@@ -20,13 +20,14 @@ describe('built-in shortcut list', () => {
       'builtin.blockquote',
       'builtin.codeBlock',
       'builtin.horizontalRule',
-      'system.cut',
-      'system.copy',
-      'system.paste',
       'system.selectAll',
       'panel.escape',
     ]) {
       expect(ids).toContain(id);
+    }
+    // 剪切 / 复制 / 粘贴已纳入命令表（可自定义），帮助弹窗只在「编辑」组里列一次。
+    for (const id of ['system.cut', 'system.copy', 'system.paste']) {
+      expect(ids).not.toContain(id);
     }
   });
 

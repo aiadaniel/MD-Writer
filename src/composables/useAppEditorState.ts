@@ -24,6 +24,8 @@ export type AppEditorExpose = {
   getSelectionMarkdown?: () => string;
   /** 插入 Markdown 文本：有选区则替换，无选区则插入到光标处。 */
   insertMarkdown?: (markdown: string) => Promise<boolean>;
+  /** 删除当前选区（含失焦后记忆的选区）；工具栏「剪切」使用。 */
+  deleteSelection?: () => boolean;
   /** 在当前光标处插入图片节点（窗口级拖入图片用）。 */
   insertImage?: (src: string, alt: string) => boolean;
   getEditorView: () => EditorView | null;
