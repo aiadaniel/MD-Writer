@@ -410,11 +410,11 @@ const nodeSerializers: Record<string, NodeSerializer> = {
     if (widthComment) state.writeLine(widthComment.trimEnd());
 
     // 合并占位注释：收集所有 colspan>1 / rowspan>1 的起始格（网格坐标）
-    const mergeRows: Array<Array<{ colspan?: unknown; rowspan?: unknown }>> = [];
+    const mergeRows: Array<Array<{ colspan?: number; rowspan?: number }>> = [];
     grid.forEach((slots) => {
-      const cells: Array<{ colspan?: unknown; rowspan?: unknown }> = [];
+      const cells: Array<{ colspan?: number; rowspan?: number }> = [];
       slots.forEach((slot) => {
-        if (slot.cell) cells.push({ colspan: slot.cell.attrs.colspan, rowspan: slot.cell.attrs.rowspan });
+        if (slot.cell) cells.push({ colspan: slot.cell.attrs.colspan as number | undefined, rowspan: slot.cell.attrs.rowspan as number | undefined });
         else cells.push({ colspan: 1, rowspan: 1 });
       });
       mergeRows.push(cells);

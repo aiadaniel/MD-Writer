@@ -1,5 +1,5 @@
 import type { Editor as TiptapEditor } from '@tiptap/vue-3';
-import type { Node as PMNode } from '@tiptap/pm/model';
+import type { Node as PMNode, NodeType } from '@tiptap/pm/model';
 import type { EditorState } from '@tiptap/pm/state';
 import { CellSelection } from '@tiptap/pm/tables';
 import { collapseAllHeadings, expandAllHeadings } from './extensions/heading-fold';
@@ -354,7 +354,7 @@ function splitCellInTable(
   // 预计算每行的单元格类型：仅当行内存在 tableHeader 单元格时才是表头行。
   // 整行被覆盖（无单元格）时默认为 tableCell（body row），因为被 rowspan
   // 覆盖的下方行通常是正文行而非表头行。
-  const rowCellType: PMNode[] = [];
+  const rowCellType: NodeType[] = [];
   for (let ri = 0; ri < tableNode.childCount; ri += 1) {
     const rowNode = tableNode.child(ri);
     let isHeader = false;
