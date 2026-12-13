@@ -30,6 +30,7 @@ import Sidebar from './components/Editor/Sidebar.vue';
 import SourceEditorView from './components/Editor/SourceEditorView.vue';
 import TabBar from './components/Editor/TabBar.vue';
 import GotoLineDialog from './components/Editor/GotoLineDialog.vue';
+import LinkDialog from './components/Editor/LinkDialog.vue';
 import PanelResizer from './components/Layout/PanelResizer.vue';
 import StatusBar from './components/Layout/StatusBar.vue';
 import TitleBar from './components/Layout/TitleBar.vue';
@@ -813,6 +814,34 @@ function confirmGotoLine(line: number) {
   activeEditorRef.value?.gotoLine?.(line);
 }
 
+// ── 插入 / 编辑链接（「格式 → 链接」与命令面板）───────────────
+// 悬浮菜单里那套输入框只在选区可见时出现，菜单入口需要独立对话框；
+// 编辑器命令链只负责写入 link mark，地址输入交给这里。
+const isLinkDialogOpen = ref(false);
+const linkDialogInitialUrl = ref('');
+const linkDialogCanApply = ref(false);
+
+function openLinkDialog() {
+  if (isSourceMode.value) return;
+  linkDialogInitialUrl.value = activeEditorRef.value?.getActiveLinkHref?.() ?? '';
+  linkDialogCanApply.value = activeEditorRef.value?.canApplyLink?.() ?? false;
+  isLinkDialogOpen.value = true;
+}
+
+function closeLinkDialog() {
+  isLinkDialogOpen.value = false;
+}
+
+function confirmLink(url: string) {
+  isLinkDialogOpen.value = false;
+  activeEditorRef.value?.applyLink?.(url);
+}
+
+function removeLink() {
+  isLinkDialogOpen.value = false;
+  activeEditorRef.value?.removeLink?.();
+}
+
 // 源码模式的 textarea 输入都是用户编辑：先写回内容，再补脏状态。
 function handleSourceContentUpdate(tabId: string, content: string) {
   tabsStore.markUserEdit(tabId);
@@ -913,6 +942,7 @@ const { executeCommand } = useCommandDispatcher({
   openCommandPalette,
   openShortcuts: openShortcutsModal,
   openGotoLine,
+  openLinkDialog,
   openWorkspaceSearch,
   insertPlainText,
   copySelection,
@@ -1232,6 +1262,15 @@ onUnmounted(() => {
       :current-line="getGotoLineCurrent()"
       @close="closeGotoLine"
       @confirm="confirmGotoLine"
+    />
+
+    <LinkDialog
+      :visible="isLinkDialogOpen"
+      :initial-url="linkDialogInitialUrl"
+      :can-apply="linkDialogCanApply"
+      @close="closeLinkDialog"
+      @confirm="confirmLink"
+      @remove="removeLink"
     />
 
     <SettingsModal />

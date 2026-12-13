@@ -49,6 +49,7 @@ function createDispatcher() {
   const openCommandPalette = vi.fn();
   const openShortcuts = vi.fn();
   const openGotoLine = vi.fn();
+  const openLinkDialog = vi.fn();
   const openWorkspaceSearch = vi.fn();
   const insertPlainText = vi.fn(async () => true);
   const copySelection = vi.fn(async () => true);
@@ -92,6 +93,7 @@ function createDispatcher() {
     openCommandPalette,
     openShortcuts,
     openGotoLine,
+    openLinkDialog,
     openWorkspaceSearch,
     insertPlainText,
     copySelection,
@@ -137,6 +139,7 @@ function createDispatcher() {
       openCommandPalette,
       openShortcuts,
       openGotoLine,
+      openLinkDialog,
       openWorkspaceSearch,
       insertPlainText,
       copySelection,
@@ -209,6 +212,19 @@ describe('useCommandDispatcher', () => {
     expect(spies.insertPlainText).toHaveBeenCalledWith('粘贴的文本');
   });
 
+  it('opens the link dialog in editor mode and refuses it in source mode', async () => {
+    const { dispatcher, spies, state } = createDispatcher();
+    state.activeViewMode.value = 'editor';
+    state.isSourceMode.value = false;
+
+    await expect(dispatcher.executeCommand('editor.link', 'menu')).resolves.toBe(true);
+    expect(spies.openLinkDialog).toHaveBeenCalledTimes(1);
+
+    // 源码模式（textarea）没有 link mark 可选，命令直接拒绝，不再弹框
+    state.isSourceMode.value = true;
+    await expect(dispatcher.executeCommand('editor.link', 'menu')).resolves.toBe(false);
+    expect(spies.openLinkDialog).toHaveBeenCalledTimes(1);
+  });
 
   it('handles every registered app command', async () => {
     const { dispatcher, spies, state } = createDispatcher();
@@ -269,6 +285,7 @@ describe('useCommandDispatcher', () => {
       openCommandPalette: vi.fn(),
       openShortcuts: vi.fn(),
       openGotoLine: vi.fn(),
+      openLinkDialog: vi.fn(),
       openWorkspaceSearch: vi.fn(),
       insertPlainText: vi.fn(async () => true),
       copySelection: vi.fn(async () => true),
@@ -322,6 +339,7 @@ describe('useCommandDispatcher', () => {
       openCommandPalette: vi.fn(),
       openShortcuts: vi.fn(),
       openGotoLine: vi.fn(),
+      openLinkDialog: vi.fn(),
       openWorkspaceSearch: vi.fn(),
       insertPlainText: vi.fn(async () => true),
       copySelection: vi.fn(async () => true),

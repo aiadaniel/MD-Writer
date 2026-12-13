@@ -16,6 +16,7 @@ export const FORMAT_MENU_COMMANDS = [
   'editor.strike',
   'editor.highlight',
   'editor.code',
+  'editor.link',
   // 标题
   'editor.heading1',
   'editor.heading2',
@@ -66,6 +67,7 @@ export const FORMAT_APP_MENU_ITEMS: readonly AppMenuItem[] = [
   'editor.strike',
   'editor.highlight',
   'editor.code',
+  'editor.link',
   'separator',
   'editor.heading1',
   'editor.heading2',

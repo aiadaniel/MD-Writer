@@ -73,18 +73,21 @@ export type ToolbarLayout = ToolbarGroupDef[];
 
 ### 默认布局（纯常量，`src/components/Layout/toolbar-defaults.ts`）
 
-默认布局 = 两个平铺分组，**不含**格式 / 表格：
+默认布局 = 用户日常用下来的那份布局，三个平铺分组，**不含**菜单型分组：
 
 | 分组 | 形态 | 默认按钮 |
 |---|---|---|
-| 文件 | inline | 新建 / 打开 / 保存 / 导出 PDF |
-| 编辑 | inline | 撤销 / 重做 / 查找 / 替换 / 纯文本粘贴 / 跳转行 |
+| 文件 | inline | 新建 / 打开文件夹 / 保存 / 导出 PDF（4） |
+| 编辑 | inline | 撤销 / 重做 / 查找 / 替换 / 跳转行 / 剪切 / 复制 / 粘贴 / 纯文本粘贴（9） |
+| 格式 | inline | 粗体 / 斜体 / 删除线 / 高亮 / 行内代码 / 代码块 / 引用 / H1–H3 / 普通段落（11） |
+
+「格式」分组只收高频项，完整命令集（含列表、H4–H6）在应用菜单里，需要的话从命令库拖进工具栏即可。
 
 「格式」「表格」不是工具栏分组，而是**应用菜单**（顶级菜单）：
 
 | 菜单 | 承载内容 | 实现 |
 |---|---|---|
-| 格式 | 行内格式 → 标题 → 列表 → 块级元素（17 项，中间插分隔线） | `menu-presets.ts` 的 `FORMAT_APP_MENU_ITEMS`，Windows/Linux 走 `WINDOW_TITLEBAR_MENUS`，macOS 走 `src-tauri/src/menu.rs` |
+| 格式 | 行内格式（含链接）→ 标题 → 列表 → 块级元素（18 项，中间插分隔线） | `menu-presets.ts` 的 `FORMAT_APP_MENU_ITEMS`，Windows/Linux 走 `WINDOW_TITLEBAR_MENUS`，macOS 走 `src-tauri/src/menu.rs` |
 | 表格 | 列操作 → 行操作 → 表头 → 列对齐 → 合并 / 拆分（14 项） | `TABLE_APP_MENU_ITEMS` + `TABLE_MENU_ITEMS` |
 
 菜单型分组能力（`kind: 'menu'`）仍保留：用户可自行把某个分组折叠成下拉，`ToolbarMenuButton.vue` 继续支持，但默认布局不用它。

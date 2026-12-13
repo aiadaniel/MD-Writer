@@ -39,6 +39,8 @@ export interface CommandDispatcherOptions {
   openShortcuts: () => void;
   /** 打开「跳转到行」输入框（编辑 / 阅读 / 源码三种模式共用同一入口）。 */
   openGotoLine: () => void;
+  /** 打开「插入 / 编辑链接」输入框；源码模式下由实现方直接忽略。 */
+  openLinkDialog: () => void;
   /** 把一段纯文本按 Markdown 结构插入当前视图（编辑 / 阅读 / 源码）。
    *  菜单与命令面板无法同步读取剪贴板，由这里异步读取后调用。 */
   insertPlainText: (text: string) => boolean | Promise<boolean>;
@@ -190,6 +192,13 @@ export function useCommandDispatcher(options: CommandDispatcherOptions) {
         return false;
       case 'edit.gotoLine':
         options.openGotoLine();
+        return true;
+      case 'editor.link':
+        // 链接需要地址输入框，属于「选集 + 输入」两步操作，无法在命令链里同步完成。
+        if (activeViewMode.value !== 'editor' || isSourceMode.value) {
+          return false;
+        }
+        options.openLinkDialog();
         return true;
       case 'workspace.search':
         options.openWorkspaceSearch();

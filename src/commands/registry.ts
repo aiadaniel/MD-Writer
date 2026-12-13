@@ -311,6 +311,16 @@ export const COMMANDS: CommandDefinition[] = [
     palette: true,
   },
   {
+    id: 'editor.link',
+    title: '链接',
+    description: '把选中的文字设为链接，弹出地址输入框',
+    icon: '⛓',
+    // scope 为 app：需要先弹地址输入框，编辑器命令链只负责写入 link mark。
+    scope: 'app',
+    group: 'format',
+    palette: true,
+  },
+  {
     id: 'editor.heading1',
     title: '一级标题',
     description: '切换为一级标题',

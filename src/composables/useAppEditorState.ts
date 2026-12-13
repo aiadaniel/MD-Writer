@@ -26,6 +26,14 @@ export type AppEditorExpose = {
   insertMarkdown?: (markdown: string) => Promise<boolean>;
   /** 删除当前选区（含失焦后记忆的选区）；工具栏「剪切」使用。 */
   deleteSelection?: () => boolean;
+  /** 当前是否有可加链接的选区（「格式 → 链接」据此判断能否执行）。 */
+  canApplyLink?: () => boolean;
+  /** 选区所在链接地址（不在链接内为 null），用于编辑链接时预填。 */
+  getActiveLinkHref?: () => string | null;
+  /** 把选区设为链接；成功后立即落库。 */
+  applyLink?: (href: string) => boolean;
+  /** 移除选区内的链接（保留文字）。 */
+  removeLink?: () => boolean;
   /** 在当前光标处插入图片节点（窗口级拖入图片用）。 */
   insertImage?: (src: string, alt: string) => boolean;
   getEditorView: () => EditorView | null;

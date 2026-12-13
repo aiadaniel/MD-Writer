@@ -1227,6 +1227,63 @@ defineExpose({
     return true;
   },
   hasFocus: () => editor.value?.isFocused ?? false,
+  /** 当前是否可加链接：必须有选中文字（记忆选区也算）。 */
+  canApplyLink: (): boolean => {
+    const ed = editor.value;
+    if (!ed) return false;
+    return resolveSelectionRange(ed) !== null;
+  },
+  /** 选区所在链接的地址（不在链接内返回 null），用于「编辑链接」时预填。 */
+  getActiveLinkHref: (): string | null => {
+    const ed = editor.value;
+    if (!ed || !ed.isActive('link')) return null;
+    const attrs = ed.getAttributes('link') as { href?: unknown };
+    return typeof attrs.href === 'string' && attrs.href ? attrs.href : null;
+  },
+  /** 把（含失焦记忆的）选区包成链接；成功后立即落库，与 deleteSelection 同口径。 */
+  applyLink: (href: string): boolean => {
+    const ed = editor.value;
+    const range = ed ? resolveSelectionRange(ed) : null;
+    const url = href.trim();
+    if (!ed || !range || !url) return false;
+
+    ed.chain()
+      .focus()
+      .setTextSelection({ from: range.from, to: range.to })
+      .extendMarkRange('link')
+      .setLink({ href: url })
+      .run();
+    lastNonEmptySelection = null;
+
+    const nextContent = serializeMarkdown(ed.state.doc);
+    tabsStore.markUserEdit(props.tabId);
+    tabsStore.updateContent(props.tabId, nextContent);
+    lastSyncedContent = nextContent;
+    return true;
+  },
+  /** 移除选区内的链接（保留文字）。 */
+  removeLink: (): boolean => {
+    const ed = editor.value;
+    if (!ed) return false;
+    const range = resolveSelectionRange(ed);
+    if (range) {
+      ed.chain()
+        .focus()
+        .setTextSelection({ from: range.from, to: range.to })
+        .extendMarkRange('link')
+        .unsetLink()
+        .run();
+    } else {
+      ed.chain().focus().unsetLink().run();
+    }
+    lastNonEmptySelection = null;
+
+    const nextContent = serializeMarkdown(ed.state.doc);
+    tabsStore.markUserEdit(props.tabId);
+    tabsStore.updateContent(props.tabId, nextContent);
+    lastSyncedContent = nextContent;
+    return true;
+  },
   focus: () => {
     editor.value?.commands.focus('end');
   },
