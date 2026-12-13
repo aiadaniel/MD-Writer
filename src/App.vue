@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useAppWindowSession } from './composables/useAppWindowSession';
 import { useCommandDispatcher } from './composables/useCommandDispatcher';
@@ -12,6 +12,9 @@ import { useImagePreview } from './composables/useImagePreview';
 import { useTabsSession } from './composables/useTabsSession';
 import { useMenuEvents } from './composables/useMenuEvents';
 import { useMenuShortcutsSync } from './composables/useMenuShortcutsSync';
+import { syncTableMenuState } from './services/tauri/window';
+import { isMac } from './utils/platform';
+import { TABLE_MENU_COMMANDS } from './commands/menu-presets';
 import { usePanelResize, PANEL_WIDTH_LIMITS } from './composables/usePanelResize';
 import { useWorkspaceSession } from './composables/useWorkspaceSession';
 import CommandPalette from './components/Editor/CommandPalette.vue';
@@ -29,6 +32,7 @@ import GotoLineDialog from './components/Editor/GotoLineDialog.vue';
 import PanelResizer from './components/Layout/PanelResizer.vue';
 import StatusBar from './components/Layout/StatusBar.vue';
 import TitleBar from './components/Layout/TitleBar.vue';
+import EditorToolbar from './components/Layout/EditorToolbar.vue';
 import SettingsModal from './components/Settings/SettingsModal.vue';
 import SidebarOutlinePanel from './components/Editor/SidebarOutlinePanel.vue';
 import { useFileStore } from './stores/file';
@@ -187,6 +191,41 @@ function projectTabState(tab: TabState) {
  * 编辑器上报：先按标签缓存（大纲/字数/光标），只在活动标签上更新全局展示态。
  * 非活动标签的迟到事件只进缓存，不污染状态栏。
  */
+/**
+ * 各标签「光标是否在表格内」的缓存：顶部「表格」菜单按活动标签取值。
+ * 声明放在 handleTabEditorUpdate 之前，避免该函数在首选渲染前被调用时命中 TDZ。
+ */
+const inTableByTab = reactive<Record<string, boolean>>({});
+const activeInTable = computed(() => inTableByTab[tabsStore.activeTabId] ?? false);
+
+/**
+ * 各标签「表格菜单各项可用性」缓存（命令 id → 可执行）。
+ * 与悬浮菜表格工具条同一判定源，合并 / 拆分随单元格选区状态变化。
+ */
+const tableMenuByTab = reactive<Record<string, Record<string, boolean>>>({});
+const EMPTY_TABLE_MENU: Record<string, boolean> = Object.freeze({}) as Record<string, boolean>;
+const activeTableMenu = computed<Record<string, boolean>>(
+  () => tableMenuByTab[tabsStore.activeTabId] ?? EMPTY_TABLE_MENU,
+);
+
+/**
+ * 把表格菜单状态同步给 macOS 原生菜单：选区拖动时 selectionUpdate 很密集，
+ * 用「可用性签名去重 + 80ms 合并」压掉无意义的 IPC。
+ */
+let tableMenuSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let lastTableMenuSignature = '';
+watch(activeTableMenu, (states) => {
+  if (!isMac) return;
+  const signature = TABLE_MENU_COMMANDS.map((id) => (states[id] ? '1' : '0')).join('');
+  if (signature === lastTableMenuSignature) return;
+  lastTableMenuSignature = signature;
+  if (tableMenuSyncTimer) clearTimeout(tableMenuSyncTimer);
+  tableMenuSyncTimer = setTimeout(() => {
+    tableMenuSyncTimer = null;
+    void syncTableMenuState({ ...states });
+  }, 80);
+});
+
 function handleTabEditorUpdate(tabId: string, data: AppEditorUpdatePayload) {
   // 关闭标签的瞬间可能还有一次迟到的上报，标签已不存在则直接丢弃
   if (!tabsStore.tabs.some((tab) => tab.id === tabId)) return;
@@ -197,6 +236,12 @@ function handleTabEditorUpdate(tabId: string, data: AppEditorUpdatePayload) {
   });
   if (data.cursor) {
     tabsStore.updateCursor(tabId, data.cursor);
+  }
+  if (data.inTable !== undefined) {
+    inTableByTab[tabId] = data.inTable;
+  }
+  if (data.tableMenu) {
+    tableMenuByTab[tabId] = data.tableMenu;
   }
   if (tabId !== tabsStore.activeTabId) return;
   handleEditorUpdate(data);
@@ -817,6 +862,7 @@ const { executeCommand } = useCommandDispatcher({
   toggleSidebar,
   // 统一走 onToggleSource：快捷键路径也要做 flush + 光标还原
   toggleSourceMode: onToggleSource,
+  toggleToolbar: () => settingsStore.updateSetting('toolbarVisible', !settings.value.toolbarVisible),
   openSettings: () => settingsStore.openModal(),
   openCommandPalette,
   openShortcuts: openShortcutsModal,
@@ -928,6 +974,10 @@ onUnmounted(() => {
   workspaceSession.cleanup();
   windowSession.cleanup();
   stopWatchingMenuShortcuts();
+  if (tableMenuSyncTimer) {
+    clearTimeout(tableMenuSyncTimer);
+    tableMenuSyncTimer = null;
+  }
 });
 </script>
 
@@ -943,11 +993,21 @@ onUnmounted(() => {
       :is-source-mode="isSourceMode"
       :is-focus-mode="settingsStore.isFocusMode"
       :file-title="titleBarFileTitle"
+      :table-menu="activeTableMenu"
       @toggle-sidebar="toggleSidebar"
       @toggle-outline="toggleOutline"
       @toggle-source="onToggleSource"
       @toggle-focus="settingsStore.toggleFocusMode()"
       @open-about="showAbout"
+    />
+
+    <EditorToolbar
+      v-if="settings.toolbarVisible && !settingsStore.isFocusMode"
+      :is-source-mode="isSourceMode"
+      :is-in-table="activeInTable"
+      @execute="(id: string) => executeCommand(id, 'ui')"
+      @customize="settingsStore.openModal()"
+      @hide="settingsStore.updateSetting('toolbarVisible', false)"
     />
 
     <div ref="panelContainerRef" class="flex-1 flex overflow-hidden">

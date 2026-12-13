@@ -8,6 +8,7 @@ import {
   getShortcutGroups,
   getCommand,
 } from '../registry';
+import { FORMAT_APP_MENU_ITEMS, TABLE_APP_MENU_ITEMS } from '../menu-presets';
 
 describe('command registry', () => {
   it('resolves custom shortcuts over defaults', () => {
@@ -75,6 +76,21 @@ describe('command registry', () => {
     for (const id of shortcutIds) {
       expect(menuCommandIds.has(id)).toBe(true);
     }
+  });
+
+  it('把「格式」「表格」注册为顶级菜单，项与 menu-presets 一致', () => {
+    const format = WINDOW_TITLEBAR_MENUS.find((menu) => menu.id === 'format');
+    const table = WINDOW_TITLEBAR_MENUS.find((menu) => menu.id === 'table');
+    expect(format?.label).toBe('格式');
+    expect(table?.label).toBe('表格');
+
+    const strip = (items: readonly string[]) => items.filter((item) => item !== 'separator');
+    expect(strip(format!.items as string[])).toEqual([...FORMAT_APP_MENU_ITEMS].filter((i) => i !== 'separator'));
+    expect(strip(table!.items as string[])).toEqual([...TABLE_APP_MENU_ITEMS].filter((i) => i !== 'separator'));
+
+    // 顺序也一致：菜单展示顺序以 presets 为准
+    expect(format!.items).toEqual([...FORMAT_APP_MENU_ITEMS]);
+    expect(table!.items).toEqual([...TABLE_APP_MENU_ITEMS]);
   });
 });
 

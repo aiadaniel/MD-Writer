@@ -98,6 +98,30 @@
         <line v-if="!isOutlineOpen" x1="3" y1="3" x2="17" y2="17" />
       </svg>
     </button>
+
+    <!-- 工具栏显隐切换 -->
+    <button
+      type="button"
+      class="title-toggle"
+      data-tauri-no-drag
+      :class="isToolbarVisible ? 'title-toggle--on' : 'title-toggle--off'"
+      :title="isToolbarVisible ? '隐藏工具栏' : '显示工具栏'"
+      @click="$emit('toggle-toolbar')"
+    >
+      <svg
+        viewBox="0 0 20 20"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="w-4 h-4"
+      >
+        <rect x="2.5" y="4" width="15" height="3" rx="1" />
+        <rect x="2.5" y="9.5" width="15" height="3" rx="1" />
+        <rect x="2.5" y="15" width="15" height="3" rx="1" />
+      </svg>
+    </button>
   </div>
 </template>
 
@@ -107,6 +131,7 @@ defineProps<{
   isOutlineOpen: boolean;
   isSourceMode: boolean;
   isFocusMode: boolean;
+  isToolbarVisible: boolean;
 }>();
 
 defineEmits<{
@@ -114,6 +139,7 @@ defineEmits<{
   (e: 'toggle-outline'): void;
   (e: 'toggle-source'): void;
   (e: 'toggle-focus'): void;
+  (e: 'toggle-toolbar'): void;
 }>();
 </script>
 

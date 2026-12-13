@@ -74,6 +74,26 @@ fn refresh_native_menu_shortcuts(
     }
 }
 
+/// 同步「表格」菜单各项的启用状态（仅 macOS 有原生菜单，其它平台安全空转）。
+///
+/// 前端在活动编辑器的表格可用性变化时调用（80ms 合并 + 签名去重），
+/// 判定源与悬浮菜单的表格工具条一致。
+#[tauri::command]
+fn sync_table_menu_state(
+    app: tauri::AppHandle,
+    states: HashMap<String, bool>,
+) -> Result<(), error::AppError> {
+    #[cfg(target_os = "macos")]
+    {
+        menu::sync_table_menu_states(&app, &states).map_err(error::AppError::from)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, states);
+        Ok(())
+    }
+}
+
 #[tauri::command]
 fn reveal_startup_open_log(app: tauri::AppHandle) -> Result<String, error::AppError> {
     use tauri_plugin_opener::OpenerExt;
@@ -393,6 +413,7 @@ pub fn run() {
             consume_startup_open_request,
             notify_frontend_ready,
             refresh_native_menu_shortcuts,
+            sync_table_menu_state,
             reveal_startup_open_log,
             reveal_in_finder,
             set_window_background_color,

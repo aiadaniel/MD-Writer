@@ -18,6 +18,7 @@
           v-for="menu in menus"
           :key="menu.id"
           class="relative h-full flex items-center px-3 text-xs cursor-default transition-colors hover:bg-black/5"
+          :data-menu="menu.id"
           @mouseenter="onMenuHover(menu.id)"
           @mousedown.stop="toggleMenu(menu.id)"
         >
@@ -25,7 +26,7 @@
 
           <div
             v-if="activeMenu === menu.id"
-            class="absolute top-full left-0 w-48 py-1 rounded-b shadow-lg z-50"
+            class="absolute top-full left-0 w-48 py-1 rounded-b shadow-lg z-50 max-h-[70vh] overflow-y-auto"
             style="
               background-color: var(--bg-color);
               border: 1px solid var(--border-color);
@@ -41,7 +42,14 @@
               ></div>
               <div
                 v-else-if="'id' in item"
-                class="flex items-center justify-between px-3 py-1.5 text-xs hover:bg-blue-600 hover:text-white cursor-default group"
+                class="flex items-center justify-between px-3 py-1.5 text-xs cursor-default group"
+                :data-menu-item="item.id"
+                :class="
+                  isMenuDisabled(item.id)
+                    ? 'opacity-35 pointer-events-none'
+                    : 'hover:bg-blue-600 hover:text-white'
+                "
+                :aria-disabled="isMenuDisabled(item.id)"
                 @click="handleMenuClick(item.id)"
               >
                 <span>{{ item.label }}</span>
@@ -50,6 +58,13 @@
                 }}</span>
               </div>
             </template>
+            <div
+              v-if="menu.id === 'table' && !hasAnyTableMenuEnabled"
+              class="px-3 py-1.5 text-[10px] opacity-50 border-t"
+              style="border-color: var(--border-color)"
+            >
+              光标位于表格内时可用
+            </div>
           </div>
         </div>
       </div>
@@ -85,10 +100,12 @@
         :is-outline-open="isOutlineOpen"
         :is-source-mode="isSourceMode"
         :is-focus-mode="settingsStore.isFocusMode"
+        :is-toolbar-visible="settingsStore.settings.toolbarVisible"
         @toggle-sidebar="$emit('toggle-sidebar')"
         @toggle-outline="$emit('toggle-outline')"
         @toggle-source="$emit('toggle-source')"
         @toggle-focus="$emit('toggle-focus')"
+        @toggle-toolbar="settingsStore.updateSetting('toolbarVisible', !settingsStore.settings.toolbarVisible)"
       />
 
       <div v-if="!isMac" class="control-btn hover:bg-black/5" @click="minimize">
@@ -133,6 +150,7 @@ import {
   type CommandDefinition,
 } from '../../commands/registry';
 import { formatShortcutDisplay } from '../../utils/shortcuts';
+import { TABLE_MENU_COMMANDS } from '../../commands/menu-presets';
 import { useSettingsStore } from '../../stores/settings';
 import { emitMenuEvent, emitWindowCloseRequested } from '../../services/tauri/events';
 import { minimizeCurrentWindow, toggleCurrentWindowMaximize } from '../../services/tauri/window';
@@ -145,11 +163,13 @@ const isMenuOpen = ref(false);
 const settingsStore = useSettingsStore();
 const { hasUpdate, info: updateInfo } = useUpdateChecker();
 
-defineProps<{
+const props = defineProps<{
   isSidebarOpen: boolean;
   isOutlineOpen: boolean;
   isSourceMode: boolean;
   fileTitle?: string;
+  /** 「表格」菜单各项可用性（命令 id → 可执行），由活动编辑器上报。 */
+  tableMenu?: Record<string, boolean>;
 }>();
 
 defineEmits<{
@@ -189,9 +209,28 @@ const onMenuHover = (id: string) => {
 };
 
 const handleMenuClick = (id: string) => {
+  // 置灰项直接忽略（模板已用 pointer-events-none 挡住鼠标，这里兜底快捷键/程序化点击）
+  if (isMenuDisabled(id)) return;
   void emitMenuEvent(id);
   closeAllMenus();
 };
+
+/**
+ * 菜单项是否置灰：只有「表格」菜单按编辑器上报的可用性判定，
+ * 与悬浮菜单的表格工具条同源 —— 光标不在表格内时全组不可用，
+ * 其中「合并 / 拆分」还随单元格选区状态细分。
+ */
+function isMenuDisabled(id: string): boolean {
+  if (!id.startsWith('table.')) return false;
+  // 源码模式下没有表格节点可选，一律置灰（与悬浮菜单在源码模式不出现一致）。
+  if (props.isSourceMode) return true;
+  return props.tableMenu?.[id] !== true;
+}
+
+/** 「表格」菜单是否一项都不可用：用于在菜单底部提示为什么整组是灰的。 */
+const hasAnyTableMenuEnabled = computed(() =>
+  TABLE_MENU_COMMANDS.some((id) => props.tableMenu?.[id] === true),
+);
 
 const minimize = () => void minimizeCurrentWindow();
 const toggleMaximize = () => void toggleCurrentWindowMaximize();

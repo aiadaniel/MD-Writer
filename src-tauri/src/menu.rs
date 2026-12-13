@@ -298,6 +298,9 @@ fn build_menu(
         ],
     )?;
 
+    let format_menu = build_format_menu(app)?;
+    let table_menu = build_table_menu(app)?;
+
     let help_menu = Submenu::with_items(
         app,
         "帮助",
@@ -327,8 +330,156 @@ fn build_menu(
 
     Menu::with_items(
         app,
-        &[&app_menu, &file_menu, &edit_menu, &view_menu, &help_menu],
+        &[
+            &app_menu,
+            &file_menu,
+            &edit_menu,
+            &view_menu,
+            &format_menu,
+            &table_menu,
+            &help_menu,
+        ],
     )
+}
+
+/// 「格式」菜单项：命令 id + 中文标签，`None` 表示分隔线。
+///
+/// 与前端 `commands/menu-presets.ts` 的 `FORMAT_APP_MENU_ITEMS` 一一对应，顺序即展示顺序。
+const FORMAT_MENU_ITEMS: &[(&str, &str)] = &[
+    ("editor.bold", "粗体"),
+    ("editor.italic", "斜体"),
+    ("editor.strike", "删除线"),
+    ("editor.highlight", "高亮"),
+    ("editor.code", "行内代码"),
+    ("separator", ""),
+    ("editor.heading1", "一级标题"),
+    ("editor.heading2", "二级标题"),
+    ("editor.heading3", "三级标题"),
+    ("editor.heading4", "四级标题"),
+    ("editor.heading5", "五级标题"),
+    ("editor.heading6", "六级标题"),
+    ("editor.paragraph", "普通段落"),
+    ("separator", ""),
+    ("editor.bulletList", "无序列表"),
+    ("editor.orderedList", "有序列表"),
+    ("editor.taskList", "任务列表"),
+    ("separator", ""),
+    ("editor.blockquote", "引用块"),
+    ("editor.codeBlock", "代码块"),
+];
+
+/// 「表格」菜单项：与 `TABLE_APP_MENU_ITEMS` 对应。
+///
+/// 不设 accelerator：这些命令没有默认快捷键，绑上去反而会和编辑区内的
+/// 键绑定重复触发（菜单事件与 ProseMirror 处理各执行一次）。
+const TABLE_MENU_ITEMS: &[(&str, &str)] = &[
+    ("table.addColumnBefore", "在左侧插入列"),
+    ("table.addColumnAfter", "在右侧插入列"),
+    ("table.deleteColumn", "删除当前列"),
+    ("separator", ""),
+    ("table.addRowBefore", "在上方插入行"),
+    ("table.addRowAfter", "在下方插入行"),
+    ("table.deleteRow", "删除当前行"),
+    ("separator", ""),
+    ("table.toggleHeaderRow", "切换表头行"),
+    ("table.toggleHeaderColumn", "切换表头列"),
+    ("separator", ""),
+    ("table.setColumnAlign.left", "列左对齐"),
+    ("table.setColumnAlign.center", "列居中对齐"),
+    ("table.setColumnAlign.right", "列右对齐"),
+    ("table.setColumnAlign.none", "清除列对齐"),
+    ("separator", ""),
+    ("table.mergeCells", "合并单元格"),
+    ("table.splitCell", "拆分单元格"),
+];
+
+/// 按 `(id, label)` 清单生成子菜单；`separator` 渲染为分隔线。
+fn build_items_submenu(
+    app: &tauri::AppHandle,
+    title: &str,
+    spec: &[(&str, &str)],
+    enabled: bool,
+) -> Result<Submenu<tauri::Wry>, tauri::Error> {
+    let mut owned: Vec<Box<dyn tauri::menu::IsMenuItem<tauri::Wry>>> = Vec::with_capacity(spec.len());
+    for (id, label) in spec {
+        if *id == "separator" {
+            owned.push(Box::new(PredefinedMenuItem::separator(app)?));
+        } else {
+            owned.push(Box::new(MenuItem::with_id(
+                app,
+                *id,
+                *label,
+                enabled,
+                None::<&str>,
+            )?));
+        }
+    }
+    let refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = owned.iter().map(|i| i.as_ref()).collect();
+    Submenu::with_items(app, title, true, &refs)
+}
+
+fn build_format_menu(app: &tauri::AppHandle) -> Result<Submenu<tauri::Wry>, tauri::Error> {
+    build_items_submenu(app, "格式", FORMAT_MENU_ITEMS, true)
+}
+
+fn build_table_menu(app: &tauri::AppHandle) -> Result<Submenu<tauri::Wry>, tauri::Error> {
+    // 初始全部置灰：前端挂载后按编辑器光标位置上报真实可用性
+    // （光标不在表格内时本来就应当全灰，这里只是把初始态显式化）。
+    build_items_submenu(app, "表格", TABLE_MENU_ITEMS, false)
+}
+
+/// 递归把「表格」菜单各项设为不可用（不传 states 时用于初始态）。
+fn set_states_in_submenu(submenu: &Submenu<tauri::Wry>, states: &HashMap<String, bool>) {
+    let Ok(items) = submenu.items() else { return };
+    apply_menu_states(items, states);
+}
+
+fn apply_menu_states(
+    items: Vec<tauri::menu::MenuItemKind<tauri::Wry>>,
+    states: &HashMap<String, bool>,
+) {
+    for item in items {
+        match item {
+            tauri::menu::MenuItemKind::MenuItem(menu_item) => {
+                let id = menu_item.id().as_ref().to_string();
+                // 未在 states 中出现的项（如首次同步前）保持默认启用，避免误锁死其它菜单。
+                if let Some(enabled) = states.get(&id) {
+                    let _ = menu_item.set_enabled(*enabled);
+                }
+            }
+            tauri::menu::MenuItemKind::Submenu(child) => {
+                set_states_in_submenu(&child, states);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 最近一次前端上报的表格菜单可用性。
+///
+/// 菜单可能因快捷键设置变化被整体重建（`setup_menu`），重建后的「表格」菜单
+/// 是初始全灰态；这里缓存住最后一次结果，重建时立即回填，避免用户不动光标时
+/// 菜单一直是灰的。
+fn last_table_states() -> &'static std::sync::Mutex<HashMap<String, bool>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, bool>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+/// 按前端上报的可用性同步「表格」菜单各项的启用状态。
+///
+/// 判定源是编辑器（与悬浮菜单的表格工具条同一套 `canRunTableCommand`），
+/// 因此「合并 / 拆分」的启用条件与悬浮菜单完全一致。
+pub fn sync_table_menu_states(
+    app: &tauri::AppHandle,
+    states: &HashMap<String, bool>,
+) -> Result<(), tauri::Error> {
+    if let Ok(mut cache) = last_table_states().lock() {
+        *cache = states.clone();
+    }
+    let Some(menu) = app.menu() else { return Ok(()) };
+    apply_menu_states(menu.items()?, states);
+    Ok(())
 }
 
 fn read_recent_folders(app: &tauri::AppHandle) -> Vec<(String, String)> {
@@ -410,6 +561,16 @@ pub fn setup_menu(
 ) -> Result<(), tauri::Error> {
     let menu = build_menu(app, shortcuts)?;
     app.set_menu(menu)?;
+    // 重建会把「表格」菜单打回初始全灰态，用最近一次上报值立即回填。
+    // 注意先取出克隆再调 sync（sync 内部会再次加锁，持锁调用会自锁死）。
+    let cached = last_table_states()
+        .lock()
+        .ok()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+    if !cached.is_empty() {
+        sync_table_menu_states(app, &cached)?;
+    }
     Ok(())
 }
 

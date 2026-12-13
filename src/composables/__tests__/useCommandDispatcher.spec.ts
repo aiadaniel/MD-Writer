@@ -44,6 +44,7 @@ function createDispatcher() {
     isOutlineOpen.value = !isOutlineOpen.value;
   });
   const toggleSourceMode = vi.fn();
+  const toggleToolbar = vi.fn();
   const openSettings = vi.fn();
   const openCommandPalette = vi.fn();
   const openShortcuts = vi.fn();
@@ -84,6 +85,7 @@ function createDispatcher() {
     toggleSidebar,
     toggleOutline,
     toggleSourceMode,
+    toggleToolbar,
     openSettings,
     openCommandPalette,
     openShortcuts,
@@ -241,6 +243,7 @@ describe('useCommandDispatcher', () => {
       toggleSidebar: vi.fn(),
       toggleOutline: vi.fn(),
       toggleSourceMode: vi.fn(),
+      toggleToolbar: vi.fn(),
       openSettings: vi.fn(),
       openCommandPalette: vi.fn(),
       openShortcuts: vi.fn(),
@@ -291,6 +294,7 @@ describe('useCommandDispatcher', () => {
       toggleSidebar: vi.fn(),
       toggleOutline: vi.fn(),
       toggleSourceMode: vi.fn(),
+      toggleToolbar: vi.fn(),
       openSettings: vi.fn(),
       openCommandPalette: vi.fn(),
       openShortcuts: vi.fn(),

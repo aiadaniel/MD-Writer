@@ -362,7 +362,8 @@ App.vue
   └─ useExportActions()
 
 src/commands/
-  └─ registry.ts   command ids, labels, default shortcuts, menu sections
+  ├─ registry.ts      command ids, labels, default shortcuts, menu sections（含 table.* 表格命令）
+  └─ menu-presets.ts  工具栏「格式」「表格」菜单的命令集与分组 id / 图标（默认布局与 v15 迁移共用）
 
 src/stores/
   ├─ tabs.ts        multi-tab truth source (TabState / snapshot / restore)
@@ -400,15 +401,25 @@ src/components/Editor/
 
 src/components/Settings/
   ├─ SettingsModal.vue
+  ├─ ToolbarSettingsPanel.vue  工具栏自定义面板（命令库 / 分组管理 / 平铺↔菜单切换 / 菜单图标 / 导入导出 / 图标大小）
   ├─ focused settings panels and controls
   └─ theme editor / selector components
+
+src/components/Layout/
+  ├─ EditorToolbar.vue  顶部工具栏（分组渲染 / 拖拽排序 / 溢出折叠 / 自定义入口 / 菜单展开互斥）
+  ├─ ToolbarGroup.vue   工具栏平铺分组（按钮行 + 左侧分隔线 + 拖放目标）
+  ├─ ToolbarMenuButton.vue  工具栏菜单型分组（图标 + 名称 + ▾，下拉按命令分组分段，表格项按 isInTable 置灰；默认布局不使用，供用户自定义）
+  ├─ ToolbarButton.vue  工具栏按钮（仅图标 + 悬停提示 + draggable + 大小两档）
+  ├─ TitleBar.vue / PanelResizer.vue / StatusBar.vue
+         （TitleBar 承载 Windows/Linux 的 HTML 菜单栏：文件 / 编辑 / 视图 / 格式 / 表格 / 帮助）
 
 src/components/AI/
   └─ AiDock.vue    AI 对话面板（流式渲染、迭代、工作区整理清单）
 
 src/composables/
   ├─ useAiSession.ts   AI 会话编排（流式消费/迭代上下文/持久化）
-  └─ useAiUsage.ts     AI 用量徽标
+  ├─ useAiUsage.ts     AI 用量徽标
+  └─ useToolbarGroups.ts  工具栏布局纯逻辑（resolveGroups / editableLayout / nonEmptyGroups / moveButton / setGroupKind / importLayout …）
 ```
 
 规则：

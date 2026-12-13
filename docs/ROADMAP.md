@@ -79,6 +79,21 @@ MD Writer 是一款跨平台 Markdown 编辑器，目标是用桌面原生边界
       分组头点击折叠（▸/▾ + 计数徽标）；导入走「解析校验 → 冲突检测 → 整体取消或合并」
       （`utils/shortcut-io.ts` 纯逻辑 + 单测），导出为带版本号的 JSON 文件，
       读写经 Rust 新增 `read_text_file` / `write_text_file` 命令
+- [x] 顶部工具栏（2026-12-12 完成，12-13 定稿）：`EditorToolbar.vue` + `ToolbarGroup.vue` +
+      `ToolbarMenuButton.vue` + `ToolbarButton.vue` 组件族，默认布局为「文件 / 编辑」两个
+      平铺分组；按钮只显示图标，悬停提示功能名与快捷键；
+      设置可选小图标 / 大图标（1.5 倍，工具栏高度联动）。支持拖拽排序（`moveButton` /
+      `moveButtonAcrossGroups` 纯函数 + 单测）、显隐切换（`view.toggleToolbar` 命令 +
+      `Mod-Shift-t`）、窄窗口溢出折叠（ResizeObserver 检测 + 「更多 ▾」按钮）、设置面板
+      「工具栏」标签页自定义布局（`ToolbarSettingsPanel.vue`：命令库浏览、分组增删改、
+      平铺↔菜单切换、导入 / 导出 JSON、恢复默认）。
+- [x] 「格式」「表格」应用菜单（2026-12-13）：「格式」收纳行内格式 / 标题 / 列表 / 块级
+      共 17 项，「表格」收纳 14 项表格操作，位列「视图」与「帮助」之间；Windows / Linux
+      走标题栏 HTML 菜单（`WINDOW_TITLEBAR_MENUS`），macOS 走原生菜单栏
+      （`src-tauri/src/menu.rs`）。光标不在表格内时表格整组置灰，合并 / 拆分再按单元格
+      选区状态细分（与悬浮菜单同一 `canRunTableCommand` 判定源），macOS 侧经
+      `sync_table_menu_state` 逐项 `set_enabled`。
+      布局、显隐与图标大小持久化到 `settings.json`（`configVersion` 升至 16）。
 - [ ] 导出能力增强（Word / 模板化导出）→ 移入 P8
 - [x] 流程图或可视块级编辑 — Mermaid 已支持双击进入源码编辑（`mermaid-block.ts` textarea 编辑区）
   - [ ] 剩余：图形化拖拽式节点编辑（低优先级，投入产出比差）

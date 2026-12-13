@@ -58,6 +58,14 @@ export async function refreshNativeMenuShortcuts(shortcuts: Record<string, strin
   await invokeCommand<void>(TAURI_COMMANDS.refreshNativeMenuShortcuts, { shortcuts });
 }
 
+/**
+ * 把「表格」菜单各项可用性同步给 macOS 原生菜单（Windows/Linux 无原生菜单，
+ * 后端安全空转，前端标题栏菜单同样走自己的置灰逻辑）。
+ */
+export async function syncTableMenuState(states: Record<string, boolean>) {
+  await invokeCommand<void>(TAURI_COMMANDS.syncTableMenuState, { states });
+}
+
 export async function revealStartupOpenLog() {
   return invokeCommand<string>(TAURI_COMMANDS.revealStartupOpenLog);
 }

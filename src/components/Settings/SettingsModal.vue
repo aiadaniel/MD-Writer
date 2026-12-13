@@ -12,6 +12,7 @@ import SettingsModalHeader from './SettingsModalHeader.vue';
 import SettingsPageHeader from './SettingsPageHeader.vue';
 import SettingsSidebarNav, { type SettingsTabKey } from './SettingsSidebarNav.vue';
 import ShortcutSettingsPanel from './ShortcutSettingsPanel.vue';
+import ToolbarSettingsPanel from './ToolbarSettingsPanel.vue';
 import { useShortcutSettings } from './useShortcutSettings';
 
 const settingsStore = useSettingsStore();
@@ -51,6 +52,10 @@ const tabMeta = {
   editor: {
     title: '编辑器偏好',
     description: '调整编辑器行为、显示细节和写作体验相关设置。',
+  },
+  toolbar: {
+    title: '工具栏',
+    description: '自定义顶部工具栏的分组、按钮和布局。',
   },
   ai: {
     title: 'AI 配置',
@@ -163,6 +168,9 @@ function onKeyDown(e: KeyboardEvent) {
                   v-model:outline-expanded="settings.outlineExpanded"
                   v-model:tab-width="settings.tabWidth"
                 />
+
+                <!-- 工具栏设置 -->
+                <ToolbarSettingsPanel v-show="activeTab === 'toolbar'" />
 
                 <!-- AI 配置 -->
                 <AiSettingsPanel v-show="activeTab === 'ai'" />

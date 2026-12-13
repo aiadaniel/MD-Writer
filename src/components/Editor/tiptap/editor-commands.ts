@@ -3,6 +3,7 @@ import type { Node as PMNode } from '@tiptap/pm/model';
 import type { EditorState } from '@tiptap/pm/state';
 import { CellSelection } from '@tiptap/pm/tables';
 import { collapseAllHeadings, expandAllHeadings } from './extensions/heading-fold';
+import { TABLE_MENU_COMMANDS } from '../../../commands/menu-presets';
 
 export interface BubbleMenuActionData {
   href?: string;
@@ -721,9 +722,38 @@ export function canRunTableCommand(editor: TiptapEditor | null, commandId: strin
   }
 }
 
+/**
+ * 汇总「表格」菜单每一项的可用性（命令 id → 是否可执行）。
+ *
+ * 与悬浮菜单的表格工具条同一判定源（`canRunTableCommand`），因此「合并 / 拆分」
+ * 在这里的启用条件与悬浮菜单完全一致：
+ *  - 合并：单元格矩形选区（跨行或跨列）成立时可用；
+ *  - 拆分：当前单元格带 colspan / rowspan（本身就是合并格）时可用。
+ *
+ * 光标不在表格内时一次性返回全 false，避免逐项跑命令模拟。
+ */
+export function tableMenuEnabledState(
+  editor: TiptapEditor | null,
+): Record<string, boolean> {
+  const state: Record<string, boolean> = {};
+  const inTable = !!editor && isInTableCell(editor);
+  for (const commandId of TABLE_MENU_COMMANDS) {
+    state[commandId] = inTable ? canRunTableCommand(editor, commandId) : false;
+  }
+  return state;
+}
+
 export function executeEditorCommand(editor: TiptapEditor | null, commandId: string): boolean {
   if (!editor) {
     return false;
+  }
+
+  // 表格命令统一走 runBubbleMenuAction（与悬浮菜单同一实现）：
+  // 先做可用性判定，避免菜单/快捷键在无表格时制造空 transaction。
+  if (commandId.startsWith('table.')) {
+    if (!canRunTableCommand(editor, commandId)) return false;
+    runBubbleMenuAction(editor, commandId);
+    return true;
   }
 
   const chain = editor.chain().focus();

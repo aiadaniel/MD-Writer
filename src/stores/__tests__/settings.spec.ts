@@ -98,7 +98,12 @@ describe('normalizeSettings', () => {
     expect(normalized.exportHtmlTemplate).toBe('');
     expect(normalized.exportImageWidth).toBe(880);
     expect(normalized.exportImageScale).toBe(2);
-    expect(normalized.configVersion).toBe(12);
+    // v13 新增的工具栏字段
+    expect(normalized.toolbarVisible).toBe(true);
+    expect(normalized.toolbarLayout).toEqual([]);
+    // v14 新增的图标大小档位
+    expect(normalized.toolbarIconSize).toBe('small');
+    expect(normalized.configVersion).toBe(16);
   });
 
   it('preserves current-format stored themes and updates config version', () => {
@@ -121,7 +126,7 @@ describe('normalizeSettings', () => {
       id: 'custom-42',
       appearance: 'dark',
     });
-    expect(normalized.configVersion).toBe(12);
+    expect(normalized.configVersion).toBe(16);
   });
 
   it('把旧版聚焦模式的 Mod-Shift-f 让位给全文搜索', () => {
@@ -145,5 +150,88 @@ describe('normalizeSettings', () => {
       customShortcuts: { 'view.focusMode': 'Mod-Shift-l' },
     });
     expect(custom.customShortcuts).toEqual({ 'view.focusMode': 'Mod-Shift-l' });
+  });
+
+  it('v13 迁移：旧配置补 toolbarVisible 与空 toolbarLayout', () => {
+    const migrated = normalizeSettings({ configVersion: 12 });
+    expect(migrated.toolbarVisible).toBe(true);
+    expect(migrated.toolbarLayout).toEqual([]);
+    expect(migrated.configVersion).toBe(16);
+  });
+
+  it('v14 迁移：旧配置补小图标，已有大图标设置保留', () => {
+    const migrated = normalizeSettings({ configVersion: 13 });
+    expect(migrated.toolbarIconSize).toBe('small');
+
+    const kept = normalizeSettings({ configVersion: 13, toolbarIconSize: 'large' });
+    expect(kept.toolbarIconSize).toBe('large');
+  });
+
+  it('v15 / v16 迁移：格式与表格不再占用工具栏，其他地方分组保留', () => {
+    const migrated = normalizeSettings({
+      configVersion: 14,
+      toolbarLayout: [
+        {
+          id: 'default-file',
+          name: '文件',
+          buttons: [
+            { commandId: 'file.new' },
+            { commandId: 'editor.bulletList' },
+          ],
+        },
+        {
+          id: 'default-format',
+          name: '格式',
+          buttons: [{ commandId: 'editor.bold' }, { commandId: 'editor.codeBlock' }],
+        },
+      ],
+    });
+
+    // 文件组保留，但混进去的列表命令被摘除（功能改由「格式」应用菜单承载）
+    const file = migrated.toolbarLayout.find((g) => g.id === 'default-file');
+    expect(file?.buttons.map((b) => b.commandId)).toEqual(['file.new']);
+
+    // 工具栏里不再出现任何菜单型分组（格式 / 表格都进了应用菜单）
+    expect(migrated.toolbarLayout.some((g) => g.kind === 'menu')).toBe(false);
+    expect(migrated.toolbarLayout.some((g) => g.id === 'default-format')).toBe(false);
+  });
+
+  it('v16 迁移：清掉 v15 曾追加到工具栏的「格式」「表格」菜单分组', () => {
+    const migrated = normalizeSettings({
+      configVersion: 15,
+      toolbarLayout: [
+        { id: 'default-file', name: '文件', buttons: [{ commandId: 'file.new' }] },
+        {
+          id: 'default-format',
+          name: '格式',
+          kind: 'menu',
+          icon: 'Aa',
+          buttons: [{ commandId: 'editor.bold' }],
+        },
+        {
+          id: 'default-table',
+          name: '表格',
+          kind: 'menu',
+          icon: '▦',
+          buttons: [{ commandId: 'table.mergeCells' }],
+        },
+        // 用户自建的菜单分组不受迁移影响
+        {
+          id: 'user-menu',
+          name: '我的菜单',
+          kind: 'menu',
+          icon: '★',
+          buttons: [{ commandId: 'file.save' }],
+        },
+      ],
+    });
+
+    expect(migrated.toolbarLayout.map((g) => g.id)).toEqual(['default-file', 'user-menu']);
+    expect(migrated.configVersion).toBe(16);
+  });
+
+  it('v15 迁移：一直用默认布局（空布局）的用户保持空，回退到新默认', () => {
+    const migrated = normalizeSettings({ configVersion: 14, toolbarLayout: [] });
+    expect(migrated.toolbarLayout).toEqual([]);
   });
 });

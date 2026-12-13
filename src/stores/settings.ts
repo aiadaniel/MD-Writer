@@ -9,6 +9,12 @@ import {
 } from '../services/tauri/config';
 import { PANEL_WIDTH_LIMITS } from '../composables/usePanelResize';
 import { applyTypographyVars } from '../utils/typography';
+import { COMMAND_LOOKUP } from '../commands/registry';
+import {
+  FORMAT_MENU_GROUP,
+  FORMAT_MENU_SOURCE_GROUPS,
+  TABLE_MENU_GROUP,
+} from '../commands/menu-presets';
 
 export interface Settings {
   /** Current app theme ID */
@@ -71,7 +77,30 @@ export interface Settings {
   outlineWidth: number;
   /** Config version */
   configVersion: number;
+  /** 自定义工具栏布局：分组顺序 + 每组按钮顺序；空数组回退内置默认布局 */
+  toolbarLayout: ToolbarLayout;
+  /** 顶部工具栏是否显示（默认显示） */
+  toolbarVisible: boolean;
+  /** 工具栏图标大小：small = 17px，large = 25.5px（1.5 倍） */
+  toolbarIconSize: 'small' | 'large';
 }
+
+export interface ToolbarButtonRef {
+  commandId: string;
+}
+export interface ToolbarGroupDef {
+  id: string;
+  name: string;
+  /**
+   * 渲染形态：`inline`（默认）平铺一排按钮；`menu` 折叠成一个下拉菜单按钮，
+   * 按钮集合即菜单项（格式 / 表格用菜单形态收纳同类命令）。
+   */
+  kind?: 'inline' | 'menu';
+  /** 菜单型分组的按钮图标（inline 分组不用）。 */
+  icon?: string;
+  buttons: ToolbarButtonRef[];
+}
+export type ToolbarLayout = ToolbarGroupDef[];
 const DEFAULT_SETTINGS: Settings = {
   activeThemeId: 'default-light',
   customThemes: [],
@@ -102,10 +131,13 @@ const DEFAULT_SETTINGS: Settings = {
   historyMaxDays: 7,
   sidebarWidth: PANEL_WIDTH_LIMITS.sidebar.default,
   outlineWidth: PANEL_WIDTH_LIMITS.outline.default,
+  toolbarLayout: [],
+  toolbarVisible: true,
+  toolbarIconSize: 'small',
   configVersion: 6,
 };
 
-const CURRENT_CONFIG_VERSION = 12;
+const CURRENT_CONFIG_VERSION = 16;
 let saveTimeout: ReturnType<typeof setTimeout> | null = null;
 let stopSettingsWatcher: WatchStopHandle | null = null;
 let stopFocusModeWatcher: WatchStopHandle | null = null;
@@ -122,6 +154,19 @@ let stopFocusModeWatcher: WatchStopHandle | null = null;
  * 这类旧配置与新增默认值对齐，避免把历史版本功能意外带入老用户。
  *
  * 配置迁移（v12）：新增模板化导出与长图导出设置，均给默认值。
+ *
+ * 配置迁移（v13）：新增工具栏显隐与自定义布局。老用户补 toolbarVisible: true
+ * 与空 toolbarLayout（空 → 回退默认布局）。
+ *
+ * 配置迁移（v14）：新增工具栏图标大小档位，老用户补 toolbarIconSize: 'small'。
+ *
+ * 配置迁移（v15）：格式 / 标题 / 列表 / 块级与表格命令不再占用工具栏按钮位，
+ * 老用户的持久化布局需要重建 —— 把这些按钮从平铺分组里摘除（命令本身仍在
+ * 命令面板与「格式」「表格」菜单里可用）。
+ *
+ * 配置迁移（v16）：「格式」「表格」定位为应用菜单（标题栏 / macOS 原生菜单栏），
+ * 不再作为工具栏的菜单型分组。移除 v15 曾追加到布局里的两个菜单分组，
+ * 其余用户自建分组保持不动。
  */
 function migrateSettings(stored: Partial<Settings>): Partial<Settings> {
   const version = stored.configVersion ?? 0;
@@ -147,7 +192,61 @@ function migrateSettings(stored: Partial<Settings>): Partial<Settings> {
     next.exportImageWidth = stored.exportImageWidth ?? 880;
     next.exportImageScale = stored.exportImageScale ?? 2;
   }
+  if (version < 13) {
+    next.toolbarVisible = stored.toolbarVisible ?? true;
+    next.toolbarLayout = stored.toolbarLayout ?? [];
+  }
+  if (version < 14) {
+    next.toolbarIconSize = stored.toolbarIconSize === 'large' ? 'large' : 'small';
+  }
+  if (version < 15) {
+    next.toolbarLayout = stripFormatButtonsV15(stored.toolbarLayout ?? []);
+  }
+  if (version < 16) {
+    // v15 曾把格式 / 表格收进工具栏的菜单型分组，v16 改为应用菜单承载，需要清掉。
+    next.toolbarLayout = dropToolbarMenuGroupsV16(
+      next.toolbarLayout ?? stored.toolbarLayout ?? [],
+    );
+  }
   return next;
+}
+
+/**
+ * v15 布局重建：把格式类（format / heading / list / block）与表格类按钮从
+ * 平铺分组中摘除（这些功能由「格式」「表格」应用菜单承载），其余分组保持原顺序。
+ *
+ * 空布局（= 一直用内置默认）保持为空，交给 `resolveGroups` 回退到内置默认布局；
+ * 有自定义布局的用户，其非格式按钮原样保留，不会被重置丢弃。
+ */
+function stripFormatButtonsV15(layout: ToolbarLayout): ToolbarLayout {
+  if (layout.length === 0) return layout;
+
+  const kept: ToolbarGroupDef[] = [];
+  for (const group of layout) {
+    // 菜单型分组由 v16 统一清理，这里先原样跳过。
+    if (group.kind === 'menu') continue;
+    const buttons = group.buttons.filter((btn) => {
+      const cmd = COMMAND_LOOKUP.get(btn.commandId);
+      if (!cmd) return false;
+      return !FORMAT_MENU_SOURCE_GROUPS.has(cmd.group) && cmd.group !== 'table';
+    });
+    if (buttons.length > 0) {
+      kept.push({ id: group.id, name: group.name, buttons });
+    }
+  }
+
+  return kept;
+}
+
+/**
+ * v16 迁移：移除工具栏里遗留的「格式」「表格」菜单型分组。
+ *
+ * 只删按 id 精确匹配的两个内置菜单分组，用户自己新建的菜单分组不受影响。
+ */
+function dropToolbarMenuGroupsV16(layout: ToolbarLayout): ToolbarLayout {
+  if (layout.length === 0) return layout;
+  const legacyIds = new Set<string>([FORMAT_MENU_GROUP.id, TABLE_MENU_GROUP.id]);
+  return layout.filter((group) => !(group.kind === 'menu' && legacyIds.has(group.id)));
 }
 
 export function normalizeSettings(storedSettings?: Partial<Settings> | null): Settings {

@@ -33,6 +33,7 @@ export interface CommandDispatcherOptions {
   toggleSidebar: () => void;
   toggleOutline: () => void;
   toggleSourceMode: () => void;
+  toggleToolbar: () => void;
   openSettings: () => void;
   openCommandPalette: () => void;
   openShortcuts: () => void;
@@ -207,6 +208,9 @@ export function useCommandDispatcher(options: CommandDispatcherOptions) {
         return true;
       case 'view.toggleSourceMode':
         options.toggleSourceMode();
+        return true;
+      case 'view.toggleToolbar':
+        options.toggleToolbar();
         return true;
       case 'view.focusMode':
         await options.toggleFocusMode();

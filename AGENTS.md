@@ -39,6 +39,23 @@ bun run test
 - `src/App.vue` is the orchestration layer. It wires stores, menu events, window events, file operations, file tree state, export actions, focus mode, command palette, and the editor/image/source-mode switch.
 - `src/main.ts` is minimal bootstrapping only.
 
+### Top toolbar
+
+- `src/components/Layout/EditorToolbar.vue` renders the top toolbar: grouped buttons, drag-and-drop reordering, narrow-window overflow dropdown (「更多 ▾」), and customize entry. Accepts `isSourceMode` (disables editor-scope buttons) and `isInTable` (enables the table menu) props; reads `toolbarIconSize` to scale the whole bar. Only one dropdown menu is open at a time (`openMenuId`).
+- `src/components/Layout/ToolbarGroup.vue` renders a single inline group (button row with a left divider) as a drag-and-drop target; no group label is shown in the bar.
+- `src/components/Layout/ToolbarMenuButton.vue` renders a group with `kind === 'menu'` as one dropdown button (icon + name + ▾). Items are grouped by each command's registry `group` (section labels + separators). Items whose command group is `table` are disabled when `isInTable` is false.
+- `src/components/Layout/ToolbarButton.vue` renders an icon-only button; the hover tooltip (`title` / `aria-label`) carries the command name and shortcut when present. Supports `disabled` and `iconSize` (`small` = 17px, `large` = 25.5px) props.
+- `src/components/Layout/toolbar-defaults.ts` exports `DEFAULT_TOOLBAR_LAYOUT` — 文件 / 编辑 inline groups plus the 格式 and 表格 menus.
+- `src/commands/menu-presets.ts` holds `FORMAT_MENU_COMMANDS` / `TABLE_MENU_COMMANDS` and the fixed group ids/icons; shared by the default layout and the v15 settings migration so the two cannot drift.
+- `src/composables/useToolbarGroups.ts` holds pure logic: `resolveGroups`, `editableLayout`, `nonEmptyGroups`, `moveButton`, `moveButtonAcrossGroups`, `addButton`, `removeButton`, `createGroup`, `setGroupKind`, `setGroupIcon`, `renameGroup`, `removeGroup`, `exportLayout`, `importLayout`, `resetLayout`. Always start edits from `editableLayout()` — the persisted layout may be empty (meaning "use defaults"), and `moveButtonAcrossGroups` mutates its input. `removeGroup` drops the group's buttons entirely; they return to the command library. Any code that rebuilds a group object must carry `kind` / `icon` through, or menu groups silently degrade to inline rows.
+- `src/components/Settings/ToolbarSettingsPanel.vue` is the settings panel tab for toolbar customization: command library, group management (with inline/menu kind switch and menu icon), import/export via Tauri dialogs, visibility toggle, and small/large icon size selector.
+
+### Table commands
+
+- Table actions live in `src/components/Editor/tiptap/editor-commands.ts`: `runBubbleMenuAction` executes them, `canRunTableCommand` reports availability, and `executeEditorCommand` forwards any `table.*` id to both — so the bubble menu, the table menu, and shortcuts share one implementation.
+- Table command definitions are registered in `src/commands/registry.ts` with `group: 'table'` and `palette: false` (they only make sense inside a cell, so they stay out of the command palette while remaining available to the toolbar and settings library).
+- The editor reports `inTable` through the `update` payload (`emitCursorInfo`); `App.vue` caches it per tab (`inTableByTab`) and passes the active tab's value to `EditorToolbar`.
+
 ### State and cross-cutting logic
 
 - `src/stores/file.ts` owns the current document path/content/dirty state and last modified timestamp.

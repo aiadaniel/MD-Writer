@@ -43,6 +43,10 @@ export type AppEditorUpdatePayload = {
   outline?: OutlineItem[];
   /** 大纲反向高亮：当前视口顶部对应的标题 pos。 */
   activeOutlinePos?: number | null;
+  /** 光标是否位于表格单元格内（顶部「表格」菜单据此启用 / 置灰）。 */
+  inTable?: boolean;
+  /** 「表格」菜单各项可用性（命令 id → 可执行）；合并 / 拆分按单元格选区状态细分。 */
+  tableMenu?: Record<string, boolean>;
 };
 
 /**
