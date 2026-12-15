@@ -18,16 +18,16 @@ import { isMac } from './utils/platform';
 import { TABLE_MENU_COMMANDS } from './commands/menu-presets';
 import { usePanelResize, PANEL_WIDTH_LIMITS } from './composables/usePanelResize';
 import { useWorkspaceSession } from './composables/useWorkspaceSession';
-import CommandPalette from './components/Editor/CommandPalette.vue';
-import ImageFullscreenOverlay from './components/Editor/ImageFullscreenOverlay.vue';
-import ImagePreviewView from './components/Editor/ImagePreviewView.vue';
-import ShortcutsModal from './components/Editor/ShortcutsModal.vue';
-import AboutModal from './components/AboutModal.vue';
-import HistoryPanel from './components/History/HistoryPanel.vue';
+const CommandPalette = defineAsyncComponent(() => import('./components/Editor/CommandPalette.vue'));
+const ImageFullscreenOverlay = defineAsyncComponent(() => import('./components/Editor/ImageFullscreenOverlay.vue'));
+const ImagePreviewView = defineAsyncComponent(() => import('./components/Editor/ImagePreviewView.vue'));
+const ShortcutsModal = defineAsyncComponent(() => import('./components/Editor/ShortcutsModal.vue'));
+const AboutModal = defineAsyncComponent(() => import('./components/AboutModal.vue'));
+const HistoryPanel = defineAsyncComponent(() => import('./components/History/HistoryPanel.vue'));
 import { message as showDialogMessage } from './services/tauri/dialog';
 import { importDocumentImage } from './services/tauri/document';
 import Sidebar from './components/Editor/Sidebar.vue';
-import SourceEditorView from './components/Editor/SourceEditorView.vue';
+const SourceEditorView = defineAsyncComponent(() => import('./components/Editor/SourceEditorView.vue'));
 import TabBar from './components/Editor/TabBar.vue';
 import GotoLineDialog from './components/Editor/GotoLineDialog.vue';
 import LinkDialog from './components/Editor/LinkDialog.vue';
@@ -35,7 +35,7 @@ import PanelResizer from './components/Layout/PanelResizer.vue';
 import StatusBar from './components/Layout/StatusBar.vue';
 import TitleBar from './components/Layout/TitleBar.vue';
 import EditorToolbar from './components/Layout/EditorToolbar.vue';
-import SettingsModal from './components/Settings/SettingsModal.vue';
+const SettingsModal = defineAsyncComponent(() => import('./components/Settings/SettingsModal.vue'));
 import SidebarOutlinePanel from './components/Editor/SidebarOutlinePanel.vue';
 import { useFileStore } from './stores/file';
 import { useTabsStore, type TabState } from './stores/tabs';
@@ -54,6 +54,9 @@ import { prefetchSystemFonts } from './utils/system-fonts';
 
 const MarkdownEditor = defineAsyncComponent(() => import('./components/Editor/MarkdownEditor.vue'));
 const AiDock = defineAsyncComponent(() => import('./components/AI/AiDock.vue'));
+
+// 预加载编辑器组件 chunk：启动后恢复标签时编辑器很快需要渲染，提前拉取避免首次渲染等待。
+void import('./components/Editor/MarkdownEditor.vue');
 
 // 阅读模式宽度预设（按窗口宽度比例），供阅读模式浮动切换按钮使用。
 const readingWidthPresets = [
@@ -1067,12 +1070,18 @@ onMounted(async () => {
   await settingsStore.init();
   // 容器此时已完成首次布局，按真实宽度再收紧一次面板宽度
   refreshLimits();
-  await workspaceSession.setup();
-  await windowSession.setup();
+
+  // settings 加载完成后，以下任务彼此独立，并行执行减少串行 IPC 等待。
+  // workspaceSession.setup 仅注册事件监听；windowSession.setup 恢复会话并打开文件；
+  // 三个 store.load 各自读取独立数据源；syncMenuShortcuts 重建原生菜单（macOS）。
+  await Promise.all([
+    workspaceSession.setup(),
+    windowSession.setup(),
+    recentFoldersStore.load(),
+    recentFilesStore.load(),
+    foldedHeadingsStore.load(),
+  ]);
   await syncMenuShortcuts();
-  await recentFoldersStore.load();
-  await recentFilesStore.load();
-  await foldedHeadingsStore.load();
 });
 
 onUnmounted(() => {

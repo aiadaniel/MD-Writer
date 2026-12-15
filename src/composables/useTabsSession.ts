@@ -134,10 +134,12 @@ export function useTabsSession(options: TabsSessionOptions = {}) {
     if (payload && payload.tabs.length > 0) {
       tabsStore.restore(payload);
 
-      for (const tab of [...tabsStore.tabs]) {
+      // 并行加载所有标签的文件，减少串行 IPC 等待。
+      // 每个标签的加载互相独立（读盘 + 更新对应 tab），并行后多标签恢复可显著提速。
+      const loadTasks = [...tabsStore.tabs].map(async (tab) => {
         if (tab.view.viewMode === 'image') {
           // asset URL 是运行时授权的，不进会话，恢复后要重新授权
-          if (!tab.view.imagePath) continue;
+          if (!tab.view.imagePath) return;
           try {
             const authorized = await authorizeImageAsset(tab.view.imagePath);
             tab.view.imagePreviewUrl = toAssetUrl(authorized.path);
@@ -145,17 +147,18 @@ export function useTabsSession(options: TabsSessionOptions = {}) {
             tab.fileDeleted = true;
             missingFiles.push(tab.view.imagePath);
           }
-          continue;
+          return;
         }
 
         // 脏标签用会话里的内容快照，不能从盘读（盘上是旧版本）
-        if (!tab.path || tab.hasUserEdit) continue;
+        if (!tab.path || tab.hasUserEdit) return;
         const loaded = options.loadTab ? await options.loadTab(tab.id, tab.path) : true;
         if (!loaded) {
           tab.fileDeleted = true;
           missingFiles.push(tab.path);
         }
-      }
+      });
+      await Promise.all(loadTasks);
     }
 
     // 恢复完成后才允许写盘，避免空白占位覆盖真实会话

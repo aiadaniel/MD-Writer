@@ -9,16 +9,7 @@ import {
   saveDocument,
 } from '../services/tauri/document';
 import { writeBinaryFile } from '../services/tauri/workspace';
-import {
-  buildExportTree,
-  renderDocx,
-  renderEditorDocToHtmlDocument,
-  renderEditorDocToWechatFragment,
-  type DocxImageData,
-} from '../utils/export-renderer';
 import { collectImageSources } from '../utils/export/collect-images';
-import { canvasToPngBytes, renderHtmlToCanvasWithAnchors } from '../utils/export/html-to-png';
-import { canvasToPdf } from '../utils/export/pdf';
 
 type EditorRefValue = {
   getContent?: () => string;
@@ -80,6 +71,7 @@ export function useExportActions(options: {
     if (!editorRef.value || activeViewMode.value !== 'editor') return;
     const doc = getEditorDoc();
     if (!doc) return;
+    const { renderEditorDocToHtmlDocument } = await import('../utils/export-renderer');
     const html = await renderEditorDocToHtmlDocument(doc, {
       themeId: settingsStore.settings.wechatTheme,
       fileName: getBaseName(),
@@ -107,6 +99,12 @@ export function useExportActions(options: {
     if (!doc) return;
 
     try {
+      const [{ renderEditorDocToHtmlDocument }, { renderHtmlToCanvasWithAnchors }, { canvasToPdf }] =
+        await Promise.all([
+          import('../utils/export-renderer'),
+          import('../utils/export/html-to-png'),
+          import('../utils/export/pdf'),
+        ]);
       const html = await renderEditorDocToHtmlDocument(doc, {
         themeId: settingsStore.settings.wechatTheme,
         fileName: getBaseName(),
@@ -167,8 +165,9 @@ export function useExportActions(options: {
     if (!doc) return;
 
     try {
-      const exportDoc = buildExportTree(doc);
-      const images: Record<string, DocxImageData> = {};
+      const exportRenderer = await import('../utils/export-renderer');
+      const exportDoc = exportRenderer.buildExportTree(doc);
+      const images: Record<string, import('../utils/export-renderer').DocxImageData> = {};
       for (const src of collectImageSources(exportDoc)) {
         const dataUrl = await resolveImageDataUrl(src);
         if (!dataUrl) continue;
@@ -177,7 +176,7 @@ export function useExportActions(options: {
         images[src] = { mime: match[1], base64: match[2] };
       }
 
-      const bytes = renderDocx(exportDoc, { fileName: getBaseName(), images });
+      const bytes = exportRenderer.renderDocx(exportDoc, { fileName: getBaseName(), images });
 
       const selected = await save({
         title: '导出为 Word',
@@ -210,6 +209,11 @@ export function useExportActions(options: {
     if (!doc) return;
 
     try {
+      const [{ renderEditorDocToHtmlDocument }, { renderHtmlToCanvasWithAnchors, canvasToPngBytes }] =
+        await Promise.all([
+          import('../utils/export-renderer'),
+          import('../utils/export/html-to-png'),
+        ]);
       const html = await renderEditorDocToHtmlDocument(doc, {
         themeId: settingsStore.settings.wechatTheme,
         fileName: getBaseName(),
@@ -238,6 +242,7 @@ export function useExportActions(options: {
     if (!editorRef.value || activeViewMode.value !== 'editor') return;
     const doc = getEditorDoc();
     if (!doc) return;
+    const { renderEditorDocToWechatFragment } = await import('../utils/export-renderer');
     const result = renderEditorDocToWechatFragment(doc, {
       themeId: settingsStore.settings.wechatTheme,
     });

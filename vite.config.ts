@@ -22,6 +22,26 @@ export default defineConfig(async () => ({
           if (id.includes('stores/imagebedConfig') || id.includes('services/tauri/imagebed')) {
             return 'imagebed';
           }
+          // 重型第三方库拆成独立 chunk，避免进入启动入口 bundle 拖慢首屏。
+          // 这些库只在导出 / 代码高亮 / 公式渲染等按需场景使用。
+          if (id.includes('highlight.js') || id.includes('lowlight')) {
+            return 'highlight';
+          }
+          if (id.includes('katex')) {
+            return 'katex';
+          }
+          if (id.includes('mermaid')) {
+            return 'mermaid';
+          }
+          if (id.includes('html2canvas')) {
+            return 'html2canvas';
+          }
+          if (id.includes('markdown-it') || id.includes('markdown-it-')) {
+            return 'markdown-it';
+          }
+          if (id.includes('fflate')) {
+            return 'fflate';
+          }
         },
       },
     },
