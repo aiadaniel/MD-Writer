@@ -1,0 +1,2164 @@
+use crate::error::AppError;
+use crate::models::{
+    ImageBedConfigFile, ImageBedCredentialSaveResult, ImageBedDeleteProviderResult,
+    ImageBedDeleteResult, ImageBedHeaderEntry, ImageBedIndexFile, ImageBedPreset,
+    ImageBedProviderConfig, ImageBedProviderKind, ImageBedS3Provider, ImageBedTestResult,
+    ProviderCapabilities, UploadImageRequest, UploadRecord, UploadResult,
+};
+use crate::commands::config::{atomic_write, APP_CONFIG_DIR_NAME};
+use base64::{engine::general_purpose, Engine as _};
+use keyring::Entry;
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+/// 图床 HTTP 客户端超时。
+const UPLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+static IMAGEBED_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn imagebed_client() -> Result<reqwest::Client, AppError> {
+    if let Some(client) = IMAGEBED_CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
+        .user_agent("MDWriter/2.0")
+        .timeout(UPLOAD_TIMEOUT)
+        .build()
+        .map_err(|error| AppError::Network(format!("创建图床客户端失败: {error}")))?;
+    let _ = IMAGEBED_CLIENT.set(client);
+    IMAGEBED_CLIENT
+        .get()
+        .cloned()
+        .ok_or_else(|| AppError::Network("图床客户端初始化失败".to_string()))
+}
+
+// ---------------------------------------------------------------------------
+// 文件路径
+// ---------------------------------------------------------------------------
+
+fn imagebed_config_path() -> Result<PathBuf, AppError> {
+    let home_dir = dirs::home_dir()
+        .ok_or_else(|| AppError::Native("无法确定用户主目录，图床配置目录不可用".to_string()))?;
+    Ok(home_dir.join(APP_CONFIG_DIR_NAME).join("imagebed-config.json"))
+}
+
+fn imagebed_index_path() -> Result<PathBuf, AppError> {
+    let home_dir = dirs::home_dir()
+        .ok_or_else(|| AppError::Native("无法确定用户主目录，图床索引目录不可用".to_string()))?;
+    Ok(home_dir.join(APP_CONFIG_DIR_NAME).join("imagebed-index.json"))
+}
+
+// ---------------------------------------------------------------------------
+// 钥匙串
+// ---------------------------------------------------------------------------
+
+/// 钥匙串 account 必须带上凭据名。
+///
+/// v1 只用 `providerId` 作 account，secretAccessKey / sessionToken / 敏感 header
+/// 全落在同一条目上互相覆盖：最后一次写入是谁，后面所有读取就都读到同一个值。
+/// 典型后果是「读 sessionToken」读回了 Secret Access Key，PUT 请求带上一个
+/// 非法的 `x-amz-security-token`，MinIO 直接回 403 `InvalidTokenId`。
+fn keyring_account(provider_id: &str, key: &str) -> String {
+    format!(
+        "md-writer.imagebed.{provider_id}.{}",
+        key.trim().to_ascii_lowercase()
+    )
+}
+
+/// v1 的条目名（无凭据名后缀），只用于一次性迁移。
+fn legacy_keyring_account(provider_id: &str) -> String {
+    format!("md-writer.imagebed.{provider_id}")
+}
+
+const KEYRING_SERVICE: &str = "md-writer";
+
+/// 进程内凭据缓存（account → 明文）。
+///
+/// macOS 钥匙串对「非创建者」的每次访问都会弹授权框：dev 构建每次重编译都会换
+/// 代码签名，系统就把新二进制当成另一个 App。而一次上传会多次读同一份凭据
+/// （预检、签名、状态查询、每次保存），不去重就会连着弹好几个框。
+/// 缓存后同一进程内每条凭据最多触发一次系统授权。
+fn credential_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static CACHE: OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn cache_get(account: &str) -> Option<String> {
+    credential_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(account).cloned())
+}
+
+fn cache_set(account: &str, value: &str) {
+    if let Ok(mut cache) = credential_cache().lock() {
+        cache.insert(account.to_string(), value.to_string());
+    }
+}
+
+fn cache_remove(account: &str) {
+    if let Ok(mut cache) = credential_cache().lock() {
+        cache.remove(account);
+    }
+}
+
+fn write_credential(provider_id: &str, key: &str, value: &str) -> Result<(), AppError> {
+    let account = keyring_account(provider_id, key);
+    // 值没变就不碰钥匙串：既避免无谓的系统授权弹窗，也避免反复写同一份密码。
+    if cache_get(&account).as_deref() == Some(value) {
+        return Ok(());
+    }
+    let entry = Entry::new(KEYRING_SERVICE, &account).map_err(|error| {
+        AppError::Native(format!(
+            "打开系统钥匙串条目失败（{key}）：{error}——请检查系统钥匙串访问权限"
+        ))
+    })?;
+    entry.set_password(value).map_err(|error| {
+        AppError::Native(format!(
+            "写入系统钥匙串失败（{key}）：{error}——请检查系统钥匙串访问权限"
+        ))
+    })?;
+
+    // 回读校验：keyring 未启用平台后端时会退回 mock 实现——写入返回 Ok 但不持久化，
+    // 回读必定 NoEntry。不校验的话凭据会静默丢失，直到上传时才报「未配置」。
+    match entry.get_password() {
+        Ok(saved) if saved == value => {
+            cache_set(&account, value);
+            Ok(())
+        }
+        Ok(_) => Err(AppError::Native(format!(
+            "写入系统钥匙串后回读内容不一致（{key}）——请检查系统钥匙串访问权限"
+        ))),
+        Err(error) => Err(AppError::Native(format!(
+            "写入系统钥匙串后无法回读（{key}）：{error}——请检查系统钥匙串访问权限"
+        ))),
+    }
+}
+
+fn read_credential(provider_id: &str, key: &str) -> Result<String, AppError> {
+    let account = keyring_account(provider_id, key);
+    if let Some(cached) = cache_get(&account) {
+        return Ok(cached);
+    }
+    let read_error = |error: keyring::Error| {
+        AppError::Native(format!(
+            "读取系统钥匙串失败（{key}）：{error}——请检查系统钥匙串访问权限"
+        ))
+    };
+
+    match Entry::new(KEYRING_SERVICE, &account).and_then(|entry| entry.get_password()) {
+        Ok(value) => {
+            cache_set(&account, &value);
+            Ok(value)
+        }
+        Err(error) => {
+            // 只有 secretAccessKey 可以从 v1 遗留条目迁移：那个条目里存的是最早写入的
+            // 密码（几乎总是 secret）。绝不能拿它当 sessionToken，否则又回到
+            // 「凭据串味 → 403 InvalidTokenId」。
+            if !key.eq_ignore_ascii_case("secretAccessKey") {
+                return Err(read_error(error));
+            }
+            let legacy = legacy_keyring_account(provider_id);
+            let value = match Entry::new(KEYRING_SERVICE, &legacy)
+                .and_then(|entry| entry.get_password())
+            {
+                Ok(value) => value,
+                Err(_) => return Err(read_error(error)),
+            };
+            if value.is_empty() {
+                return Err(read_error(error));
+            }
+            // 搬迁到带凭据名的新条目，成功后清掉旧条目（失败也先缓存，避免再次弹授权框）
+            if write_credential(provider_id, key, &value).is_ok() {
+                if let Ok(entry) = Entry::new(KEYRING_SERVICE, &legacy) {
+                    let _ = entry.delete_credential();
+                }
+            } else {
+                cache_set(&account, &value);
+            }
+            Ok(value)
+        }
+    }
+}
+
+/// 删除单条凭据；条目不存在时静默忽略（删除 Provider 不该因为没存过凭据而失败）。
+fn delete_credential(provider_id: &str, key: &str) {
+    let account = keyring_account(provider_id, key);
+    cache_remove(&account);
+    if let Ok(entry) = Entry::new(KEYRING_SERVICE, &account) {
+        let _ = entry.delete_credential();
+    }
+}
+
+/// 删除某个 Provider 名下全部凭据（含 v1 遗留条目）。
+fn delete_provider_credentials(provider: &ImageBedProviderConfig) {
+    delete_credential(&provider.id, "secretAccessKey");
+    delete_credential(&provider.id, "sessionToken");
+    for key in &provider.config.http.sensitive_header_keys {
+        delete_credential(&provider.id, key);
+    }
+    if let Ok(entry) = Entry::new(KEYRING_SERVICE, &legacy_keyring_account(&provider.id)) {
+        let _ = entry.delete_credential();
+    }
+}
+
+/// 读取 S3 Secret Access Key：优先钥匙串，失败时从配置文件兜底读取。
+fn read_s3_secret(provider_id: &str) -> Result<String, AppError> {
+    // 1. 优先从钥匙串读取
+    if let Ok(secret) = read_credential(provider_id, "secretAccessKey") {
+        if !secret.is_empty() {
+            return Ok(secret);
+        }
+    }
+
+    // 2. 兜底：从配置文件读取（钥匙串写入失败时 secret 保留在配置中）
+    let config = read_imagebed_config()?;
+    if let Some(provider) = config.providers.iter().find(|p| p.id == provider_id) {
+        if let Some(secret) = &provider.config.s3.secret_access_key {
+            if !secret.is_empty() {
+                return Ok(secret.clone());
+            }
+        }
+    }
+
+    Err(AppError::Native(format!(
+        "未配置 Secret Access Key（钥匙串和配置文件中均无）——请先在设置中填写并保存"
+    )))
+}
+
+/// 读取 S3 Session Token：优先钥匙串，失败时从配置文件兜底。
+fn read_s3_session_token(provider_id: &str) -> Result<Option<String>, AppError> {
+    // 1. 优先从钥匙串读取
+    if let Ok(token) = read_credential(provider_id, "sessionToken") {
+        if !token.is_empty() {
+            return Ok(Some(token));
+        }
+    }
+
+    // 2. 兜底：从配置文件读取
+    let config = read_imagebed_config()?;
+    if let Some(provider) = config.providers.iter().find(|p| p.id == provider_id) {
+        if let Some(token) = &provider.config.s3.session_token {
+            if !token.is_empty() {
+                return Ok(Some(token.clone()));
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+fn read_http_sensitive_header(
+    provider_id: &str,
+    header_name: &str,
+) -> Result<Option<String>, AppError> {
+    match read_credential(provider_id, header_name) {
+        Ok(value) => Ok(Some(value)),
+        Err(_) => Ok(None),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 厂商预设
+// ---------------------------------------------------------------------------
+
+pub fn imagebed_presets() -> &'static [ImageBedPreset] {
+    static PRESETS: std::sync::OnceLock<Vec<ImageBedPreset>> = std::sync::OnceLock::new();
+    PRESETS.get_or_init(|| {
+        vec![
+            ImageBedPreset {
+                preset_id: "s3-aws".to_string(),
+                display_name: "AWS S3".to_string(),
+                scheme: "https".to_string(),
+                endpoint: "s3.{region}.amazonaws.com".to_string(),
+                region: "us-east-1".to_string(),
+                path_style: false,
+                signing_service: "s3".to_string(),
+                payload_hash_mode: "sha256".to_string(),
+                public_url_template: "https://{bucket}.s3.{region}.amazonaws.com/{key}".to_string(),
+                note: "标准 S3".to_string(),
+            },
+            ImageBedPreset {
+                preset_id: "oss-aliyun".to_string(),
+                display_name: "阿里云 OSS".to_string(),
+                scheme: "https".to_string(),
+                endpoint: "s3.{region}.aliyuncs.com".to_string(),
+                region: "oss-cn-hangzhou".to_string(),
+                path_style: false,
+                signing_service: "s3".to_string(),
+                payload_hash_mode: "sha256".to_string(),
+                public_url_template: "https://{bucket}.{endpoint}/{key}".to_string(),
+                note: "必须走 S3 兼容端点；2025-03-20 起新用户内地地域须绑自定义域名（CNAME）；Bucket 名必须是合法 DNS 名".to_string(),
+            },
+            ImageBedPreset {
+                preset_id: "cos-tencent".to_string(),
+                display_name: "腾讯云 COS".to_string(),
+                scheme: "https".to_string(),
+                endpoint: "cos.{region}.myqcloud.com".to_string(),
+                region: "ap-guangzhou".to_string(),
+                path_style: false,
+                signing_service: "s3".to_string(),
+                payload_hash_mode: "sha256".to_string(),
+                public_url_template: "https://{bucket}-{appId}.cos.{region}.myqcloud.com/{key}".to_string(),
+                note: "Bucket 需带 appId 后缀；endpoint 地域必须与桶一致；签名 service 按官方文档为 s3（早期资料写 cos，需实测确认）".to_string(),
+            },
+            ImageBedPreset {
+                preset_id: "obs-huawei".to_string(),
+                display_name: "华为 OBS".to_string(),
+                scheme: "https".to_string(),
+                endpoint: "obs.{region}.myhuaweicloud.com".to_string(),
+                region: "cn-north-4".to_string(),
+                path_style: true,
+                signing_service: "s3".to_string(),
+                payload_hash_mode: "unsigned".to_string(),
+                public_url_template: "https://{endpoint}/{bucket}/{key}".to_string(),
+                note: "OBS 仅支持 path-style；payload hash 必须 UNSIGNED-PAYLOAD；endpoint 不得带桶名".to_string(),
+            },
+            ImageBedPreset {
+                preset_id: "r2-cloudflare".to_string(),
+                display_name: "Cloudflare R2".to_string(),
+                scheme: "https".to_string(),
+                endpoint: "{accountId}.r2.cloudflarestorage.com".to_string(),
+                region: "auto".to_string(),
+                path_style: true,
+                signing_service: "s3".to_string(),
+                payload_hash_mode: "sha256".to_string(),
+                public_url_template: "".to_string(),
+                note: "免流量费；公网访问需绑定自定义域或 r2.dev；endpoint 需填 accountId".to_string(),
+            },
+            ImageBedPreset {
+                preset_id: "minio".to_string(),
+                display_name: "MinIO 自建".to_string(),
+                scheme: "http".to_string(),
+                endpoint: "localhost:9000".to_string(),
+                region: "us-east-1".to_string(),
+                path_style: true,
+                signing_service: "s3".to_string(),
+                payload_hash_mode: "sha256".to_string(),
+                public_url_template: "http://{endpoint}/{bucket}/{key}".to_string(),
+                note: "本地/自建常为 http，scheme 可改".to_string(),
+            },
+            ImageBedPreset {
+                preset_id: "s3-generic".to_string(),
+                display_name: "通用 S3 兼容".to_string(),
+                scheme: "https".to_string(),
+                endpoint: "".to_string(),
+                region: "".to_string(),
+                path_style: true,
+                signing_service: "s3".to_string(),
+                payload_hash_mode: "sha256".to_string(),
+                public_url_template: "".to_string(),
+                note: "兜底模板，覆盖其他厂商；全部字段需用户填写".to_string(),
+            },
+        ]
+    })
+}
+
+fn preset_by_id(preset_id: &str) -> Option<&'static ImageBedPreset> {
+    imagebed_presets().iter().find(|p| p.preset_id == preset_id)
+}
+
+// ---------------------------------------------------------------------------
+// 配置校验
+// ---------------------------------------------------------------------------
+
+fn validate_provider(provider: &ImageBedProviderConfig) -> Result<(), AppError> {
+    if provider.id.is_empty() {
+        return Err(AppError::validation("Provider id 不能为空"));
+    }
+    if provider.name.is_empty() {
+        return Err(AppError::validation(format!(
+            "Provider「{}」的名称不能为空",
+            provider.id
+        )));
+    }
+    match provider.kind {
+        ImageBedProviderKind::Http => {
+            let http = &provider.config.http;
+            if http.upload_url.trim().is_empty() {
+                return Err(AppError::validation(format!(
+                    "Provider「{}」的 uploadUrl 不能为空",
+                    provider.name
+                )));
+            }
+            if !http.upload_url.starts_with("http://")
+                && !http.upload_url.starts_with("https://")
+            {
+                return Err(AppError::validation(format!(
+                    "Provider「{}」的 uploadUrl 必须以 http:// 或 https:// 开头",
+                    provider.name
+                )));
+            }
+            if http.method.is_empty() {
+                return Err(AppError::validation(format!(
+                    "Provider「{}」的 method 不能为空",
+                    provider.name
+                )));
+            }
+        }
+        ImageBedProviderKind::S3 => {
+            let s3 = &provider.config.s3;
+            if s3.endpoint.trim().is_empty() {
+                return Err(AppError::validation(format!(
+                    "Provider「{}」的 endpoint 不能为空",
+                    provider.name
+                )));
+            }
+            if s3.bucket.trim().is_empty() {
+                return Err(AppError::validation(format!(
+                    "Provider「{}」的 bucket 不能为空",
+                    provider.name
+                )));
+            }
+            if s3.access_key_id.trim().is_empty() {
+                return Err(AppError::validation(format!(
+                    "Provider「{}」的 accessKeyId 不能为空",
+                    provider.name
+                )));
+            }
+            // secret 校验移到实际上传时——保存配置不强制要求 secret 已填写
+            // （用户可能正在配置中，先保存再上传）
+            if s3.public_url_template.trim().is_empty() {
+                return Err(AppError::validation(format!(
+                    "Provider「{}」的 publicUrlTemplate 不能为空",
+                    provider.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_imagebed_config(config: &ImageBedConfigFile) -> Result<(), AppError> {
+    let mut ids = HashSet::new();
+    for provider in &config.providers {
+        if !ids.insert(provider.id.as_str()) {
+            return Err(AppError::validation(format!(
+                "Provider id 重复: {}",
+                provider.id
+            )));
+        }
+        validate_provider(provider)?;
+    }
+    if let Some(default_id) = &config.global.default_provider_id {
+        if !config.providers.iter().any(|p| p.id == *default_id) {
+            return Err(AppError::validation(format!(
+                "defaultProviderId「{default_id}」指向不存在的 Provider"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 规范化 S3 Provider 的关键字段：预设字段被清空/丢失时补回默认值。
+/// 典型场景：配置里 `region` 为空时 SigV4 作用域会变成 `date//s3/aws4_request`，
+/// MinIO/OSS 直接返回 SignatureDoesNotMatch，且错误难以定位到 region 缺失。
+fn normalize_s3_provider(provider: &mut ImageBedProviderConfig) {
+    if provider.kind != ImageBedProviderKind::S3 {
+        return;
+    }
+
+    // 预设里的默认 region（先算，避免与 provider 的可变借用冲突）
+    let preset_region = preset_by_id(&provider.preset_id)
+        .or_else(|| preset_by_id(&provider.config.s3.preset_id))
+        .map(|preset| preset.region.trim().to_string())
+        .unwrap_or_default();
+    let provider_preset_id = provider.preset_id.clone();
+
+    let s3 = &mut provider.config.s3;
+    if s3.preset_id.trim().is_empty() {
+        s3.preset_id = provider_preset_id;
+    }
+    if s3.scheme.trim().is_empty() {
+        s3.scheme = "https".to_string();
+    } else {
+        s3.scheme = s3.scheme.trim().to_lowercase();
+    }
+    s3.endpoint = s3
+        .endpoint
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_string();
+    s3.bucket = s3.bucket.trim().to_string();
+    if s3.signing_service.trim().is_empty() {
+        s3.signing_service = "s3".to_string();
+    }
+    if s3.payload_hash_mode.trim().is_empty() {
+        s3.payload_hash_mode = "sha256".to_string();
+    }
+    if s3.region.trim().is_empty() {
+        s3.region = if preset_region.is_empty() {
+            "us-east-1".to_string()
+        } else {
+            preset_region
+        };
+    } else {
+        s3.region = s3.region.trim().to_string();
+    }
+
+    // 模板为空或被写成含空格的坏串（`https://{bucket} {region} {key}`）时重建，
+    // 让配置文件和 UI 都恢复成可用的标准模板；含 {appId} 等未知占位符的保留原样。
+    let template = s3.public_url_template.trim().to_string();
+    let template_broken = template.is_empty()
+        || template.chars().any(char::is_whitespace)
+        || !(template.starts_with("http://")
+            || template.starts_with("https://")
+            || template.starts_with("{scheme}"));
+    if template_broken && !s3.endpoint.is_empty() && !s3.bucket.is_empty() {
+        s3.public_url_template = if s3.path_style {
+            "{scheme}://{endpoint}/{bucket}/{key}".to_string()
+        } else {
+            "{scheme}://{bucket}.{endpoint}/{key}".to_string()
+        };
+    } else {
+        s3.public_url_template = template;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// URL 模板渲染
+// ---------------------------------------------------------------------------
+
+/// 由 scheme/endpoint/bucket 推导标准公网 URL（模板不可用时的回退）。
+fn canonical_public_url(s3: &ImageBedS3Provider, key: &str) -> String {
+    let scheme = if s3.scheme.trim().is_empty() {
+        "https"
+    } else {
+        s3.scheme.trim()
+    };
+    let endpoint = s3.endpoint.trim();
+    let bucket = s3.bucket.trim();
+    if s3.path_style || endpoint.is_empty() {
+        format!("{scheme}://{endpoint}/{bucket}/{key}")
+    } else {
+        format!("{scheme}://{bucket}.{endpoint}/{key}")
+    }
+}
+
+/// 渲染后的 URL 是否可用：必须是 http(s) 绝对地址，且不残留占位符/空白。
+fn is_usable_public_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+        && !trimmed.chars().any(char::is_whitespace)
+        && !trimmed.contains('{')
+        && !trimmed.contains('}')
+        && !trimmed.contains(":///")
+}
+
+/// 渲染公网 URL：模板优先（支持 {scheme} {endpoint} {bucket} {region} {key}），
+/// 模板为空或渲染结果不可用（缺占位符实现、含空格、非 http 地址）时回退到标准推导，
+/// 避免把 `https://{bucket} {region} {key}` 这种坏模板直接写进文档。
+fn public_url_for(s3: &ImageBedS3Provider, key: &str) -> String {
+    let template = s3.public_url_template.trim();
+    if template.is_empty() {
+        return canonical_public_url(s3, key);
+    }
+
+    let scheme = if s3.scheme.trim().is_empty() {
+        "https"
+    } else {
+        s3.scheme.trim()
+    };
+    let endpoint = s3.endpoint.trim().trim_start_matches('/');
+    let rendered = template
+        .replace("{scheme}", scheme)
+        .replace("{endpoint}", endpoint)
+        .replace("{bucket}", s3.bucket.trim())
+        .replace("{region}", s3.region.trim())
+        .replace("{key}", key);
+
+    if is_usable_public_url(&rendered) {
+        rendered
+    } else {
+        canonical_public_url(s3, key)
+    }
+}
+
+/// 对 key 做 URL 编码（每个路径段单独编码，保留 / 作为层级分隔符）。
+fn encode_key(key: &str) -> String {
+    key.split('/')
+        .map(|segment| {
+            let mut encoded = String::new();
+            for byte in segment.bytes() {
+                match byte {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                        encoded.push(byte as char);
+                    }
+                    _ => {
+                        encoded.push_str(&format!("%{:02X}", byte));
+                    }
+                }
+            }
+            encoded
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+// ---------------------------------------------------------------------------
+// SigV4 签名（手写实现）
+// ---------------------------------------------------------------------------
+
+/// HMAC-SHA256，返回 hex 编码。
+fn hmac_sha256_hex(key: &[u8], data: &[u8]) -> String {
+    hex::encode(hmac_sha256_bytes(key, data))
+}
+
+/// HMAC-SHA256 原始字节。SigV4 派生签名密钥时必须用二进制结果当下一轮 key，
+/// 用十六进制字符串当 key 会算出一串看似正常、但服务端必定判错的签名。
+fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> Vec<u8> {
+    use hmac::{Hmac, Mac};
+    type HmacSha256 = Hmac<Sha256>;
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC 接受任意长度 key");
+    mac.update(data);
+    mac.finalize().into_bytes().to_vec()
+}
+
+/// SHA-256 hex。
+fn sha256_hex(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hex::encode(hasher.finalize())
+}
+
+/// URI 编码（SigV4 风格：保留 / 不编码，其余非 unreserved 字符 percent-encode）。
+fn uri_encode(s: &str, encode_slash: bool) -> String {
+    let mut result = String::new();
+    for byte in s.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                result.push(byte as char);
+            }
+            b'/' if !encode_slash => result.push('/'),
+            _ => result.push_str(&format!("%{:02X}", byte)),
+        }
+    }
+    result
+}
+
+/// SigV4 签名：对 S3 PUT 请求签名，返回签名后的 headers。
+fn sigv4_sign_s3_put(
+    method: &str,
+    uri: &str,
+    query_string: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    payload_hash_mode: &str,
+    access_key: &str,
+    secret_key: &str,
+    session_token: Option<&str>,
+    region: &str,
+    service: &str,
+    now: &chrono_like::DateTime,
+) -> Result<Vec<(String, String)>, AppError> {
+    // 1. 规范化 URI
+    let canonical_uri = uri_encode(uri, false);
+
+    // 2. 规范化 query string
+    let canonical_query = if query_string.is_empty() {
+        String::new()
+    } else {
+        query_string.to_string()
+    };
+
+    // 3. Payload hash
+    let payload_hash = if payload_hash_mode == "unsigned" {
+        "UNSIGNED-PAYLOAD".to_string()
+    } else {
+        sha256_hex(body)
+    };
+
+    // 6. 签名密钥
+    let amz_date = format!("{}T{}Z", now.date, now.time);
+    let date_stamp = &now.date;
+
+    // 准备签名 headers：以调用方传入的 headers 为准（content-type 等也要签名），
+    // 再补上 host / x-amz-date / x-amz-content-sha256 / x-amz-security-token。
+    // 只挑 host+hash+date 的话，调用方传入的其他 header 会被静默丢掉签名，
+    // 一旦服务端要求校验就会莫名 SignatureDoesNotMatch。
+    let mut sign_headers: Vec<(String, String)> = Vec::new();
+    for (name, value) in headers {
+        let name = name.trim().to_ascii_lowercase();
+        if name.is_empty() {
+            continue;
+        }
+        match name.as_str() {
+            // 下面统一按 now / payload 重新填，避免调用方传了不一致的值
+            "host" | "x-amz-date" | "x-amz-content-sha256" | "x-amz-security-token"
+            | "authorization" => continue,
+            _ => {}
+        }
+        sign_headers.retain(|(existing, _)| *existing != name);
+        sign_headers.push((name, value.trim().to_string()));
+    }
+
+    let host = headers
+        .iter()
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("host"))
+        .map(|(_, v)| v.trim().to_string())
+        .unwrap_or_default();
+    sign_headers.push(("host".to_string(), host));
+    sign_headers.push(("x-amz-date".to_string(), amz_date.clone()));
+    sign_headers.push(("x-amz-content-sha256".to_string(), payload_hash.clone()));
+    if let Some(token) = session_token {
+        let token = token.trim();
+        if !token.is_empty() {
+            sign_headers.push(("x-amz-security-token".to_string(), token.to_string()));
+        }
+    }
+
+    // 重新排序
+    sign_headers.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let canonical_headers_str: String = sign_headers
+        .iter()
+        .map(|(k, v)| format!("{}:{}\n", k, v.trim()))
+        .collect::<Vec<_>>()
+        .concat();
+
+    let signed_headers_str = sign_headers
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .collect::<Vec<_>>()
+        .join(";");
+
+    let canonical_request_final = format!(
+        "{}\n{}\n{}\n{}\n{}\n{}",
+        method,
+        canonical_uri,
+        canonical_query,
+        canonical_headers_str,
+        signed_headers_str,
+        payload_hash
+    );
+
+    // 7. 字符串到签名
+    let algorithm = "AWS4-HMAC-SHA256";
+    let credential_scope = format!("{}/{}/{}/aws4_request", date_stamp, region, service);
+    let string_to_sign = format!(
+        "{}\n{}\n{}\n{}",
+        algorithm,
+        amz_date,
+        credential_scope,
+        sha256_hex(canonical_request_final.as_bytes())
+    );
+
+    // 8. 计算签名
+    // SigV4 官方派生链：kDate/kRegion/kService/kSigning 每一轮都用上一轮的
+    // **二进制**摘要当 key（AWS 文档的 Java/Python 示例即如此）。
+    let k_secret = format!("AWS4{}", secret_key);
+    let k_date = hmac_sha256_bytes(k_secret.as_bytes(), date_stamp.as_bytes());
+    let k_region = hmac_sha256_bytes(&k_date, region.as_bytes());
+    let k_service = hmac_sha256_bytes(&k_region, service.as_bytes());
+    let k_signing = hmac_sha256_bytes(&k_service, b"aws4_request");
+    let signature = hmac_sha256_hex(&k_signing, string_to_sign.as_bytes());
+
+    // 9. Authorization header
+    let auth_header = format!(
+        "{} Credential={}/{}/{}/{}/aws4_request, SignedHeaders={}, Signature={}",
+        algorithm,
+        access_key,
+        date_stamp,
+        region,
+        service,
+        signed_headers_str,
+        signature
+    );
+
+    let mut result_headers = sign_headers.clone();
+    result_headers.push(("authorization".to_string(), auth_header));
+
+    Ok(result_headers)
+}
+
+/// 简易日期时间（仅用于 SigV4 签名）。
+mod chrono_like {
+    #[derive(Debug, Clone)]
+    pub struct DateTime {
+        pub date: String, // YYYYMMDD
+        pub time: String, // HHMMSS
+    }
+
+    impl DateTime {
+        pub fn now() -> Self {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            let secs = now.as_secs();
+
+            // 简易 UTC 日期时间计算
+            let days = secs / 86400;
+            let time_of_day = secs % 86400;
+            let hour = time_of_day / 3600;
+            let minute = (time_of_day % 3600) / 60;
+            let second = time_of_day % 60;
+
+            // 计算年月日（从 1970-01-01 起）
+            let mut year = 1970i64;
+            let mut remaining = days as i64;
+            loop {
+                let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+                let year_days = if leap { 366 } else { 365 };
+                if remaining < year_days {
+                    break;
+                }
+                remaining -= year_days;
+                year += 1;
+            }
+            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+            let month_lengths = [
+                31,
+                if leap { 29 } else { 28 },
+                31, 30, 31, 30, 31, 31, 30, 31, 30, 31,
+            ];
+            let mut month = 1u32;
+            for length in month_lengths {
+                if remaining < length as i64 {
+                    break;
+                }
+                remaining -= length as i64;
+                month += 1;
+            }
+            let day = remaining + 1;
+
+            DateTime {
+                date: format!(
+                    "{:04}{:02}{:02}",
+                    year, month, day
+                ),
+                time: format!("{:02}{:02}{:02}", hour, minute, second),
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP Provider
+// ---------------------------------------------------------------------------
+
+async fn http_upload(
+    provider: &ImageBedProviderConfig,
+    object_key: &str,
+    file_name: &str,
+    mime_type: &str,
+    base64_data: &str,
+) -> Result<UploadResult, AppError> {
+    let http = &provider.config.http;
+    let bytes = general_purpose::STANDARD
+        .decode(base64_data)
+        .map_err(|error| AppError::Validation(format!("base64 解码失败: {error}")))?;
+
+    let client = imagebed_client()?;
+    let method = reqwest::Method::from_bytes(http.method.as_bytes())
+        .unwrap_or(reqwest::Method::POST);
+
+    let mut request = client.request(method, &http.upload_url);
+
+    // 非敏感 headers
+    for header in &http.headers {
+        if http.sensitive_header_keys.iter().any(|k| header.name.eq_ignore_ascii_case(k)) {
+            continue;
+        }
+        request = request.header(&header.name, &header.value);
+    }
+
+    // 敏感 headers 从钥匙串读取
+    for key_name in &http.sensitive_header_keys {
+        if let Some(value) = read_http_sensitive_header(&provider.id, key_name)? {
+            request = request.header(key_name, &value);
+        }
+    }
+
+    if http.body_format == "raw" {
+        request = request.body(bytes.clone());
+    } else {
+        let mut form = reqwest::multipart::Form::new();
+        let file_part = reqwest::multipart::Part::bytes(bytes.clone())
+            .file_name(file_name.to_string())
+            .mime_str(mime_type)
+            .map_err(|error| AppError::Validation(format!("MIME 类型无效: {error}")))?;
+        form = form.part(http.file_field.clone(), file_part);
+        request = request.multipart(form);
+    }
+
+    let response = request
+        .send()
+        .await
+        .map_err(|error| AppError::Network(format!("HTTP 请求失败: {error}")))?;
+
+    let status = response.status();
+    if !status.is_success() {
+        let detail = response.text().await.unwrap_or_default();
+        let truncated: String = detail.chars().take(300).collect();
+        return Err(AppError::Network(format!("HTTP 错误: {status} {truncated}")));
+    }
+
+    let url = if http.url_json_path.is_empty() {
+        response.text().await.unwrap_or_default()
+    } else {
+        let body: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|error| AppError::Validation(format!("响应解析失败: {error}")))?;
+        body.pointer(http.url_json_path.trim_start_matches('/'))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+
+    if url.is_empty() {
+        return Err(AppError::Validation("响应中未提取到图片 URL".to_string()));
+    }
+
+    let used_bytes_len = if http.body_format == "raw" {
+        base64_data.len()
+    } else {
+        bytes.len()
+    };
+
+    Ok(UploadResult {
+        url: url.trim().to_string(),
+        key: object_key.to_string(),
+        provider_id: provider.id.clone(),
+        size: used_bytes_len as u64,
+        mime_type: mime_type.to_string(),
+        sha256: sha256_hex(&bytes),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// S3 Provider
+// ---------------------------------------------------------------------------
+
+/// CreateBucket 请求体：us-east-1 按规范必须为空，其他区域要带 LocationConstraint。
+fn create_bucket_body(region: &str) -> String {
+    let region = region.trim();
+    if region.is_empty() || region.eq_ignore_ascii_case("us-east-1") {
+        String::new()
+    } else {
+        format!(
+            "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><LocationConstraint>{region}</LocationConstraint></CreateBucketConfiguration>"
+        )
+    }
+}
+
+/// 自动创建 Bucket（`PUT /{bucket}`），供上传遇到 NoSuchBucket 时调用。
+/// 200/204 成功；409 BucketAlreadyOwnedByYou 视为已存在；403 说明凭据没有建桶权限。
+async fn s3_create_bucket(
+    provider: &ImageBedProviderConfig,
+    secret: &str,
+    session_token: Option<&str>,
+    now: &chrono_like::DateTime,
+) -> Result<(), AppError> {
+    let s3 = &provider.config.s3;
+    let bucket = s3.bucket.trim();
+    if bucket.is_empty() {
+        return Err(AppError::Validation("Bucket 名为空，无法自动创建".to_string()));
+    }
+    let endpoint = s3
+        .endpoint
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/');
+    let url = if s3.path_style {
+        format!("{}://{}/{}", s3.scheme, endpoint, bucket)
+    } else {
+        format!("{}://{}.{}/", s3.scheme, bucket, endpoint)
+    };
+    let host = url
+        .strip_prefix(&format!("{}://", s3.scheme))
+        .unwrap_or(&url)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+
+    let body = create_bucket_body(&s3.region);
+    let mut headers: Vec<(String, String)> = vec![("host".to_string(), host)];
+    if !body.is_empty() {
+        headers.push(("content-type".to_string(), "application/xml".to_string()));
+    }
+    let canonical_uri = if s3.path_style {
+        format!("/{bucket}")
+    } else {
+        "/".to_string()
+    };
+    let signed = sigv4_sign_s3_put(
+        "PUT",
+        &canonical_uri,
+        "",
+        &headers,
+        body.as_bytes(),
+        &s3.payload_hash_mode,
+        &s3.access_key_id,
+        secret,
+        session_token,
+        &s3.region,
+        &s3.signing_service,
+        now,
+    )?;
+
+    let client = imagebed_client()?;
+    let mut request = client.put(&url);
+    for (name, value) in &signed {
+        request = request.header(name, value);
+    }
+    let response = request
+        .body(body)
+        .send()
+        .await
+        .map_err(|error| AppError::Network(format!("创建 Bucket 请求失败: {error}")))?;
+    let status = response.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    let detail = response.text().await.unwrap_or_default();
+    if detail.contains("BucketAlreadyOwnedByYou") {
+        return Ok(());
+    }
+    let truncated: String = detail.chars().take(300).collect();
+    Err(AppError::Network(format!("{status} {truncated}")))
+}
+
+async fn s3_upload(
+    provider: &ImageBedProviderConfig,
+    object_key: &str,
+    _file_name: &str,
+    mime_type: &str,
+    base64_data: &str,
+) -> Result<UploadResult, AppError> {
+    let s3 = &provider.config.s3;
+    let bytes = general_purpose::STANDARD
+        .decode(base64_data)
+        .map_err(|error| AppError::Validation(format!("base64 解码失败: {error}")))?;
+
+    let secret = read_s3_secret(&provider.id)?;
+    let session_token = read_s3_session_token(&provider.id)?;
+
+    let encoded_key = encode_key(object_key);
+    let endpoint = s3.endpoint.trim_start_matches("https://").trim_start_matches("http://");
+    let url = if s3.path_style {
+        format!("{}://{}/{}/{}", s3.scheme, endpoint, s3.bucket, encoded_key)
+    } else {
+        format!("{}://{}.{}/{}", s3.scheme, s3.bucket, endpoint, encoded_key)
+    };
+
+    // 解析 host
+    let host = url
+        .strip_prefix(&format!("{}://", s3.scheme))
+        .unwrap_or(&url)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+
+    let now = chrono_like::DateTime::now();
+
+    // 构造签名 headers
+    let mut sign_headers: Vec<(String, String)> = vec![
+        ("host".to_string(), host.clone()),
+        ("content-type".to_string(), mime_type.to_string()),
+        (
+            "x-amz-content-sha256".to_string(),
+            if s3.payload_hash_mode == "unsigned" {
+                "UNSIGNED-PAYLOAD".to_string()
+            } else {
+                sha256_hex(&bytes)
+            },
+        ),
+        ("x-amz-date".to_string(), format!("{}T{}Z", now.date, now.time)),
+    ];
+    if let Some(token) = &session_token {
+        sign_headers.push(("x-amz-security-token".to_string(), token.clone()));
+    }
+    sign_headers.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let client = imagebed_client()?;
+    let mut response = None;
+    let mut auto_created_bucket = false;
+    for attempt in 0..2 {
+        let signed_headers = sigv4_sign_s3_put(
+            "PUT",
+            // 传未编码的原始路径：canonical URI 内部会做 SigV4 编码，
+            // 传已编码的 key 会导致 %XX 被二次编码（% → %25），中文文件名签名必错。
+            &format!("/{}/{}", s3.bucket, object_key),
+            "",
+            &sign_headers,
+            &bytes,
+            &s3.payload_hash_mode,
+            &s3.access_key_id,
+            &secret,
+            session_token.as_deref(),
+            &s3.region,
+            &s3.signing_service,
+            &now,
+        )?;
+
+        let mut request = client.put(&url);
+        for (name, value) in &signed_headers {
+            request = request.header(name, value);
+        }
+        // content-type 已在 sign_headers 里随签名一起发送，不能再设一次，
+        // 否则请求会带两个 content-type，与服务端的单值不一致。
+        let resp = request
+            .body(bytes.clone())
+            .send()
+            .await
+            .map_err(|error| AppError::Network(format!("S3 PUT 失败: {error}")))?;
+
+        // 桶还没建好时自动建桶并重试一次（MinIO/AWS/R2 需要先 CreateBucket）。
+        if attempt == 0 && resp.status() == reqwest::StatusCode::NOT_FOUND {
+            let detail = resp.text().await.unwrap_or_default();
+            if detail.contains("NoSuchBucket") {
+                s3_create_bucket(provider, &secret, session_token.as_deref(), &now).await.map_err(
+                    |error| {
+                        AppError::Network(format!(
+                            "Bucket「{}」不存在，自动创建失败：{error}",
+                            s3.bucket
+                        ))
+                    },
+                )?;
+                auto_created_bucket = true;
+                continue;
+            }
+            let truncated: String = detail.chars().take(300).collect();
+            return Err(AppError::Network(format!(
+                "S3 PUT HTTP 错误: 404 Not Found {truncated}"
+            )));
+        }
+
+        response = Some(resp);
+        break;
+    }
+
+    let response = response.ok_or_else(|| AppError::Network("S3 PUT 未获得响应".to_string()))?;
+    let status = response.status();
+    if !status.is_success() {
+        let detail = response.text().await.unwrap_or_default();
+        let truncated: String = detail.chars().take(300).collect();
+        return Err(AppError::Network(format!(
+            "S3 PUT HTTP 错误: {status} {truncated}"
+        )));
+    }
+    if auto_created_bucket {
+        eprintln!("[Imagebed] Bucket「{}」不存在，已自动创建", s3.bucket);
+    }
+
+    let public_url = public_url_for(s3, &encoded_key);
+
+    Ok(UploadResult {
+        url: public_url,
+        key: object_key.to_string(),
+        provider_id: provider.id.clone(),
+        size: bytes.len() as u64,
+        mime_type: mime_type.to_string(),
+        sha256: sha256_hex(&bytes),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 索引文件
+// ---------------------------------------------------------------------------
+
+fn append_index_record(record: &UploadRecord) -> Result<(), AppError> {
+    let path = imagebed_index_path()?;
+    let mut index: ImageBedIndexFile = match std::fs::read_to_string(&path) {
+        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
+        Err(_) => ImageBedIndexFile::default(),
+    };
+    index.records.push(record.clone());
+    let content = serde_json::to_string_pretty(&index)
+        .map_err(|error| AppError::Native(format!("索引序列化失败: {error}")))?;
+    atomic_write(&path, &content)
+}
+
+fn remove_index_record(provider_id: &str, key: &str) -> Result<(), AppError> {
+    let path = imagebed_index_path()?;
+    let content = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(_) => return Ok(()),
+    };
+    let mut index: ImageBedIndexFile = serde_json::from_str(&content).unwrap_or_default();
+    index.records.retain(|r| !(r.provider_id == provider_id && r.key == key));
+    let content = serde_json::to_string_pretty(&index)
+        .map_err(|error| AppError::Native(format!("索引序列化失败: {error}")))?;
+    atomic_write(&path, &content)
+}
+
+// ---------------------------------------------------------------------------
+// Tauri 命令
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn imagebed_list_presets() -> Vec<ImageBedPreset> {
+    imagebed_presets().to_vec()
+}
+
+#[tauri::command]
+pub fn read_imagebed_config() -> Result<ImageBedConfigFile, AppError> {
+    let path = imagebed_config_path()?;
+    let content = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(_) => return Ok(ImageBedConfigFile::default()),
+    };
+    let config: ImageBedConfigFile = serde_json::from_str(&content)
+        .map_err(|error| AppError::Validation(format!("图床配置文件结构无效: {error}")))?;
+    // 读的时候也规范化：旧配置/被清空的 region、signingService 会让签名直接失败
+    let mut config = config;
+    for provider in &mut config.providers {
+        normalize_s3_provider(provider);
+    }
+    Ok(config)
+}
+
+#[tauri::command]
+pub fn write_imagebed_config(mut config: ImageBedConfigFile) -> Result<ImageBedConfigFile, AppError> {
+    // 先补齐被清空的预设字段，再校验——否则 region/signingService 为空会存进磁盘，
+    // 直到上传时签名失败才暴露，且错误信息看不出是字段缺失。
+    for provider in &mut config.providers {
+        normalize_s3_provider(provider);
+    }
+    validate_imagebed_config(&config)?;
+
+    // 诊断日志：能直观看出前端是否把明文凭据一起提交了
+    let inline_credentials = config
+        .providers
+        .iter()
+        .filter(|p| match p.kind {
+            ImageBedProviderKind::S3 => p
+                .config
+                .s3
+                .secret_access_key
+                .as_deref()
+                .is_some_and(|v| !v.is_empty()),
+            ImageBedProviderKind::Http => p.config.http.headers.iter().any(|header| {
+                p.config
+                    .http
+                    .sensitive_header_keys
+                    .iter()
+                    .any(|key| header.name.eq_ignore_ascii_case(key) && !header.value.is_empty())
+            }),
+        })
+        .count();
+    eprintln!(
+        "[Imagebed] 保存配置：{} 个 Provider，其中 {} 个携带明文凭据",
+        config.providers.len(),
+        inline_credentials
+    );
+
+    if let Some(default_id) = &config.global.default_provider_id {
+        if !config.providers.iter().any(|p| p.id == *default_id) {
+            config.global.default_provider_id = None;
+        }
+    }
+
+    for provider in &mut config.providers {
+        match provider.kind {
+            ImageBedProviderKind::S3 => {
+                let s3 = &mut provider.config.s3;
+                if let Some(secret) = s3.secret_access_key.take() {
+                    if !secret.is_empty() {
+                        // 尝试写入钥匙串；失败时保留在配置文件中作为兜底
+                        if let Err(e) = write_credential(&provider.id, "secretAccessKey", &secret) {
+                            eprintln!("[Imagebed] 写入钥匙串失败，保留 secret 在配置文件中: {e}");
+                            // 放回配置，不剥离
+                            s3.secret_access_key = Some(secret);
+                        }
+                    }
+                }
+                if let Some(token) = s3.session_token.take() {
+                    if !token.is_empty() {
+                        if let Err(e) = write_credential(&provider.id, "sessionToken", &token) {
+                            eprintln!("[Imagebed] 写入 sessionToken 失败: {e}");
+                            s3.session_token = Some(token);
+                        }
+                    }
+                }
+            }
+            ImageBedProviderKind::Http => {
+                let http = &mut provider.config.http;
+                for key in &http.sensitive_header_keys {
+                    let entry = http.headers.iter().find(|h| h.name.eq_ignore_ascii_case(key));
+                    if let Some(entry) = entry {
+                        if let Err(e) = write_credential(&provider.id, key, &entry.value) {
+                            eprintln!("[Imagebed] 写入敏感 header '{key}' 失败: {e}");
+                            // 保留在配置中
+                        } else {
+                            // 写入成功，从 headers 中移除敏感值
+                            http.headers.retain(|h| !h.name.eq_ignore_ascii_case(key));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let path = imagebed_config_path()?;
+    let content = serde_json::to_string_pretty(&config)
+        .map_err(|error| AppError::Native(format!("图床配置序列化失败: {error}")))?;
+    atomic_write(&path, &content)?;
+    Ok(config)
+}
+
+#[tauri::command]
+pub fn imagebed_save_credential(
+    provider_id: String,
+    key: String,
+    value: String,
+) -> Result<ImageBedCredentialSaveResult, AppError> {
+    if value.is_empty() {
+        return Err(AppError::Validation("凭据内容为空，未写入".to_string()));
+    }
+
+    let mut config = read_imagebed_config()?;
+    let provider = config
+        .providers
+        .iter_mut()
+        .find(|p| p.id == provider_id)
+        .ok_or_else(|| {
+            AppError::Validation(format!("Provider 不存在或已删除: {provider_id}"))
+        })?;
+
+    // 优先写系统钥匙串；不可用时回退到配置文件，保证功能不中断（UI 会提示降级）
+    match write_credential(&provider_id, &key, &value) {
+        Ok(()) => {
+            clear_secret_field(provider, &key);
+            persist_config_file(&config)?;
+            Ok(ImageBedCredentialSaveResult {
+                key,
+                stored: "keychain".to_string(),
+                error: None,
+            })
+        }
+        Err(error) => {
+            eprintln!("[Imagebed] 写入钥匙串失败，回退存配置文件（{key}）: {error}");
+            set_secret_field(provider, &key, &value);
+            persist_config_file(&config)?;
+            Ok(ImageBedCredentialSaveResult {
+                key,
+                stored: "config".to_string(),
+                error: Some(error.to_string()),
+            })
+        }
+    }
+}
+
+/// 查询某 Provider 是否已有该凭据（钥匙串优先，配置文件兜底）。
+/// 用于设置面板在重新打开时提示「已保存过密钥」，避免用户以为没存上。
+#[tauri::command]
+pub fn imagebed_credential_present(provider_id: String, key: String) -> Result<bool, AppError> {
+    if let Ok(value) = read_credential(&provider_id, &key) {
+        if !value.is_empty() {
+            return Ok(true);
+        }
+    }
+    let config = read_imagebed_config()?;
+    Ok(config
+        .providers
+        .iter()
+        .find(|p| p.id == provider_id)
+        .map(|provider| match key.as_str() {
+            "secretAccessKey" => provider
+                .config
+                .s3
+                .secret_access_key
+                .as_deref()
+                .is_some_and(|v| !v.is_empty()),
+            "sessionToken" => provider
+                .config
+                .s3
+                .session_token
+                .as_deref()
+                .is_some_and(|v| !v.is_empty()),
+            other => provider.config.http.headers.iter().any(|header| {
+                header.name.eq_ignore_ascii_case(other) && !header.value.is_empty()
+            }),
+        })
+        .unwrap_or(false))
+}
+
+/// 序列化并原子写入配置文件。
+fn persist_config_file(config: &ImageBedConfigFile) -> Result<(), AppError> {
+    let path = imagebed_config_path()?;
+    let content = serde_json::to_string_pretty(config)
+        .map_err(|error| AppError::Native(format!("图床配置序列化失败: {error}")))?;
+    atomic_write(&path, &content)
+}
+
+/// 把凭据值写进配置结构（钥匙串不可用时的兜底）。
+fn set_secret_field(provider: &mut ImageBedProviderConfig, key: &str, value: &str) {
+    match key {
+        "secretAccessKey" => provider.config.s3.secret_access_key = Some(value.to_string()),
+        "sessionToken" => provider.config.s3.session_token = Some(value.to_string()),
+        other => {
+            let http = &mut provider.config.http;
+            if let Some(entry) = http
+                .headers
+                .iter_mut()
+                .find(|h| h.name.eq_ignore_ascii_case(other))
+            {
+                entry.value = value.to_string();
+            } else {
+                http.headers.push(ImageBedHeaderEntry {
+                    name: other.to_string(),
+                    value: value.to_string(),
+                });
+            }
+        }
+    }
+}
+
+/// 从配置结构中清掉凭据值（已安全写入钥匙串）。
+fn clear_secret_field(provider: &mut ImageBedProviderConfig, key: &str) {
+    match key {
+        "secretAccessKey" => provider.config.s3.secret_access_key = None,
+        "sessionToken" => provider.config.s3.session_token = None,
+        other => provider
+            .config
+            .http
+            .headers
+            .retain(|h| !h.name.eq_ignore_ascii_case(other)),
+    }
+}
+
+#[tauri::command]
+pub fn imagebed_delete_provider(provider_id: String) -> Result<ImageBedDeleteProviderResult, AppError> {
+    let mut config = read_imagebed_config()?;
+    if let Some(provider) = config.providers.iter().find(|p| p.id == provider_id) {
+        delete_provider_credentials(provider);
+    }
+    config.providers.retain(|p| p.id != provider_id);
+    if config.global.default_provider_id.as_deref() == Some(provider_id.as_str()) {
+        config.global.default_provider_id = None;
+    }
+    let path = imagebed_config_path()?;
+    let content = serde_json::to_string_pretty(&config)
+        .map_err(|error| AppError::Native(format!("图床配置序列化失败: {error}")))?;
+    atomic_write(&path, &content)?;
+    Ok(ImageBedDeleteProviderResult { deleted: true })
+}
+
+#[tauri::command]
+pub async fn imagebed_test_upload(provider_id: String) -> Result<ImageBedTestResult, AppError> {
+    let config = read_imagebed_config()?;
+    let provider = config
+        .providers
+        .iter()
+        .find(|p| p.id == provider_id)
+        .ok_or_else(|| AppError::validation(format!("Provider 不存在或已删除: {provider_id}")))?;
+
+    // 预检：凭据缺失时返回结构化结果而非 Err，让 UI 能显示具体原因
+    if provider.kind == ImageBedProviderKind::S3 {
+        match read_s3_secret(&provider_id) {
+            Ok(_) => {}
+            Err(e) => {
+                return Ok(ImageBedTestResult {
+                    ok: false,
+                    url: format!("读取 Secret Access Key 失败：{e}"),
+                });
+            }
+        }
+    }
+    if provider.kind == ImageBedProviderKind::Http {
+        for key in &provider.config.http.sensitive_header_keys {
+            if read_credential(&provider_id, key).is_err() {
+                return Ok(ImageBedTestResult {
+                    ok: false,
+                    url: format!("敏感 Header '{key}' 未配置，请先填写并保存"),
+                });
+            }
+        }
+    }
+
+    let test_png = general_purpose::STANDARD.encode(&include_bytes!("../../test_data/1x1.png")[..]);
+    let result = match provider.kind {
+        ImageBedProviderKind::S3 => {
+            s3_upload(provider, "test/test.png", "test.png", "image/png", &test_png).await
+        }
+        ImageBedProviderKind::Http => {
+            http_upload(provider, "test.png", "test.png", "image/png", &test_png).await
+        }
+    };
+
+    match result {
+        Ok(upload_result) => Ok(ImageBedTestResult {
+            ok: true,
+            url: upload_result.url,
+        }),
+        Err(e) => Ok(ImageBedTestResult {
+            ok: false,
+            url: e.to_string(),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn imagebed_upload(request: UploadImageRequest) -> Result<UploadResult, AppError> {
+    let config = read_imagebed_config()?;
+    let provider = config
+        .providers
+        .iter()
+        .find(|p| p.id == request.provider_id)
+        .ok_or_else(|| {
+            AppError::validation(format!("Provider 不存在或已删除: {}", request.provider_id))
+        })?;
+
+    let result = match provider.kind {
+        ImageBedProviderKind::S3 => {
+            s3_upload(
+                provider,
+                &request.object_key,
+                &request.file_name,
+                &request.mime_type,
+                &request.base64,
+            )
+            .await
+        }
+        ImageBedProviderKind::Http => {
+            http_upload(
+                provider,
+                &request.object_key,
+                &request.file_name,
+                &request.mime_type,
+                &request.base64,
+            )
+            .await
+        }
+    };
+
+    let upload_result = result?;
+
+    let record = UploadRecord {
+        id: uuid_simple(),
+        provider_id: provider.id.clone(),
+        url: upload_result.url.clone(),
+        key: request.object_key.clone(),
+        file_name: request.file_name.clone(),
+        size: upload_result.size,
+        mime_type: upload_result.mime_type.clone(),
+        sha256: upload_result.sha256.clone(),
+        markdown: format!("![{}]({})", request.file_name, upload_result.url),
+        created_at_ms: now_ms(),
+    };
+    if let Err(e) = append_index_record(&record) {
+        eprintln!("[imagebed] 写入索引失败: {e}");
+    }
+
+    Ok(upload_result)
+}
+
+#[tauri::command]
+pub async fn imagebed_delete(
+    provider_id: String,
+    key: String,
+) -> Result<ImageBedDeleteResult, AppError> {
+    let config = read_imagebed_config()?;
+    let provider = config
+        .providers
+        .iter()
+        .find(|p| p.id == provider_id)
+        .ok_or_else(|| AppError::validation(format!("Provider 不存在或已删除: {provider_id}")))?;
+
+    let remote_deleted = match provider.kind {
+        ImageBedProviderKind::S3 => {
+            let s3 = &provider.config.s3;
+            let secret = read_s3_secret(&provider_id)?;
+            let session_token = read_s3_session_token(&provider_id)?;
+            let encoded_key = encode_key(&key);
+            let endpoint = s3.endpoint.trim_start_matches("https://").trim_start_matches("http://");
+            let url = if s3.path_style {
+                format!("{}://{}/{}/{}", s3.scheme, endpoint, s3.bucket, encoded_key)
+            } else {
+                format!("{}://{}.{}/{}", s3.scheme, s3.bucket, endpoint, encoded_key)
+            };
+            let host = url
+                .strip_prefix(&format!("{}://", s3.scheme))
+                .unwrap_or(&url)
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .to_string();
+
+            let now = chrono_like::DateTime::now();
+            let mut sign_headers: Vec<(String, String)> = vec![
+                ("host".to_string(), host),
+                (
+                    "x-amz-content-sha256".to_string(),
+                    sha256_hex(&[]).to_string(),
+                ),
+                (
+                    "x-amz-date".to_string(),
+                    format!("{}T{}Z", now.date, now.time),
+                ),
+            ];
+            if let Some(token) = &session_token {
+                sign_headers.push(("x-amz-security-token".to_string(), token.clone()));
+            }
+            sign_headers.sort_by(|a, b| a.0.cmp(&b.0));
+
+            let signed = sigv4_sign_s3_put(
+                "DELETE",
+                // 同 PUT：传原始 key，避免 canonical URI 二次编码
+                &format!("/{}/{}", s3.bucket, key),
+                "",
+                &sign_headers,
+                &[],
+                &s3.payload_hash_mode,
+                &s3.access_key_id,
+                &secret,
+                session_token.as_deref(),
+                &s3.region,
+                &s3.signing_service,
+                &now,
+            )?;
+
+            let client = imagebed_client()?;
+            let mut req = client.delete(&url);
+            for (name, value) in &signed {
+                req = req.header(name, value);
+            }
+            match req.send().await {
+                Ok(resp) => resp.status().is_success(),
+                Err(_) => false,
+            }
+        }
+        ImageBedProviderKind::Http => false,
+    };
+
+    if let Err(e) = remove_index_record(&provider_id, &key) {
+        eprintln!("[imagebed] 删除索引记录失败: {e}");
+    }
+
+    Ok(ImageBedDeleteResult { remote_deleted })
+}
+
+#[tauri::command]
+pub fn imagebed_list_records(
+    provider_id: Option<String>,
+) -> Result<Vec<UploadRecord>, AppError> {
+    let path = imagebed_index_path()?;
+    let content = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(_) => return Ok(Vec::new()),
+    };
+    let index: ImageBedIndexFile = serde_json::from_str(&content)
+        .map_err(|error| AppError::Validation(format!("图床索引文件结构无效: {error}")))?;
+    let mut records = index.records;
+    if let Some(pid) = provider_id {
+        records.retain(|r| r.provider_id == pid);
+    }
+    records.sort_by_key(|r| std::cmp::Reverse(r.created_at_ms));
+    Ok(records)
+}
+
+/// 读取本地文件为 base64（窗口级拖入图片时，前端拿到的是文件路径而非 File 对象）。
+#[tauri::command]
+pub fn imagebed_read_file_as_base64(file_path: String) -> Result<String, AppError> {
+    let bytes = std::fs::read(&file_path)
+        .map_err(|error| AppError::Native(format!("读取文件失败: {error}")))?;
+    Ok(general_purpose::STANDARD.encode(&bytes))
+}
+
+// ---------------------------------------------------------------------------
+// 辅助函数
+// ---------------------------------------------------------------------------
+
+fn uuid_simple() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{:016x}-{:04x}", now, now & 0xFFFF)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn provider_capabilities(kind: ImageBedProviderKind) -> ProviderCapabilities {
+    match kind {
+        ImageBedProviderKind::Http => ProviderCapabilities {
+            upload: true,
+            delete: false,
+            list: false,
+        },
+        ImageBedProviderKind::S3 => ProviderCapabilities {
+            upload: true,
+            delete: true,
+            list: false,
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 测试
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{
+        ImageBedConfigFile, ImageBedGlobalConfig, ImageBedHeaderEntry, ImageBedHttpProvider,
+        ImageBedProviderConfig, ImageBedProviderFields, ImageBedProviderKind, ImageBedS3Provider,
+    };
+
+    fn s3_provider(id: &str, name: &str) -> ImageBedProviderConfig {
+        ImageBedProviderConfig {
+            id: id.to_string(),
+            preset_id: "s3-aws".to_string(),
+            name: name.to_string(),
+            kind: ImageBedProviderKind::S3,
+            enabled: true,
+            config: ImageBedProviderFields {
+                http: ImageBedHttpProvider::default(),
+                s3: ImageBedS3Provider {
+                    preset_id: "s3-aws".to_string(),
+                    scheme: "https".to_string(),
+                    endpoint: "s3.us-east-1.amazonaws.com".to_string(),
+                    bucket: "test-bucket".to_string(),
+                    region: "us-east-1".to_string(),
+                    access_key_id: "AKIDTEST".to_string(),
+                    secret_access_key: Some("SECRETKEY".to_string()),
+                    session_token: None,
+                    path_style: false,
+                    signing_service: "s3".to_string(),
+                    payload_hash_mode: "sha256".to_string(),
+                    public_url_template: "https://{bucket}.s3.{region}.amazonaws.com/{key}"
+                        .to_string(),
+                    acl: None,
+                },
+            },
+        }
+    }
+
+    fn http_provider(id: &str, name: &str) -> ImageBedProviderConfig {
+        ImageBedProviderConfig {
+            id: id.to_string(),
+            preset_id: String::new(),
+            name: name.to_string(),
+            kind: ImageBedProviderKind::Http,
+            enabled: true,
+            config: ImageBedProviderFields {
+                http: ImageBedHttpProvider {
+                    upload_url: "https://example.com/upload".to_string(),
+                    method: "POST".to_string(),
+                    file_field: "file".to_string(),
+                    headers: vec![ImageBedHeaderEntry {
+                        name: "Authorization".to_string(),
+                        value: "Bearer test-token".to_string(),
+                    }],
+                    sensitive_header_keys: vec!["authorization".to_string()],
+                    body_format: "multipart".to_string(),
+                    url_json_path: "data.url".to_string(),
+                },
+                s3: ImageBedS3Provider::default(),
+            },
+        }
+    }
+
+    #[test]
+    fn presets_are_returned() {
+        let presets = imagebed_presets();
+        assert!(presets.len() >= 7);
+        assert!(preset_by_id("s3-aws").is_some());
+        assert!(preset_by_id("nonexistent").is_none());
+    }
+
+    #[test]
+    fn validates_s3_provider() {
+        assert!(validate_provider(&s3_provider("test", "Test S3")).is_ok());
+    }
+
+    #[test]
+    fn s3_provider_without_secret_passes_validation() {
+        // secret 校验移到实际上传时，保存配置不强制要求
+        let mut provider = s3_provider("test", "Test S3");
+        provider.config.s3.secret_access_key = None;
+        assert!(validate_provider(&provider).is_ok());
+    }
+
+    #[test]
+    fn rejects_s3_provider_without_bucket() {
+        let mut provider = s3_provider("test", "Test S3");
+        provider.config.s3.bucket = String::new();
+        assert!(validate_provider(&provider).is_err());
+    }
+
+    #[test]
+    fn validates_http_provider() {
+        assert!(validate_provider(&http_provider("test", "Test HTTP")).is_ok());
+    }
+
+    #[test]
+    fn rejects_http_provider_without_url() {
+        let mut provider = http_provider("test", "Test HTTP");
+        provider.config.http.upload_url = String::new();
+        assert!(validate_provider(&provider).is_err());
+    }
+
+    #[test]
+    fn rejects_http_provider_with_invalid_url_scheme() {
+        let mut provider = http_provider("test", "Test HTTP");
+        provider.config.http.upload_url = "ftp://example.com".to_string();
+        assert!(validate_provider(&provider).is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_provider_ids() {
+        let config = ImageBedConfigFile {
+            config_version: 1,
+            global: ImageBedGlobalConfig::default(),
+            providers: vec![s3_provider("dup", "A"), s3_provider("dup", "B")],
+        };
+        assert!(validate_imagebed_config(&config).is_err());
+    }
+
+    #[test]
+    fn rejects_dangling_default_provider() {
+        let config = ImageBedConfigFile {
+            config_version: 1,
+            global: ImageBedGlobalConfig {
+                default_provider_id: Some("nonexistent".to_string()),
+                ..Default::default()
+            },
+            providers: vec![s3_provider("test", "Test")],
+        };
+        assert!(validate_imagebed_config(&config).is_err());
+    }
+
+    #[test]
+    fn keyring_account_format() {
+        assert_eq!(
+            keyring_account("my-provider", "secretAccessKey"),
+            "md-writer.imagebed.my-provider.secretaccesskey"
+        );
+    }
+
+    #[test]
+    fn encode_key_preserves_slashes() {
+        assert_eq!(
+            encode_key("md-writer/项目计划/架构图.png"),
+            "md-writer/%E9%A1%B9%E7%9B%AE%E8%AE%A1%E5%88%92/%E6%9E%B6%E6%9E%84%E5%9B%BE.png"
+        );
+    }
+
+    #[test]
+    fn render_url_template_replaces_placeholders() {
+        let provider = s3_provider("test", "Test S3");
+        assert_eq!(
+            public_url_for(&provider.config.s3, "test/image.png"),
+            "https://test-bucket.s3.us-east-1.amazonaws.com/test/image.png"
+        );
+    }
+
+    #[test]
+    fn public_url_expands_scheme_and_endpoint() {
+        let mut provider = s3_provider("minio", "MinIO 自建");
+        {
+            let s3 = &mut provider.config.s3;
+            s3.scheme = "https".to_string();
+            s3.endpoint = "minio2.chmrc.cn".to_string();
+            s3.bucket = "md-writer".to_string();
+            s3.path_style = true;
+            s3.public_url_template = "{scheme}://{endpoint}/{bucket}/{key}".to_string();
+        }
+        assert_eq!(
+            public_url_for(&provider.config.s3, "a.png"),
+            "https://minio2.chmrc.cn/md-writer/a.png"
+        );
+    }
+
+    #[test]
+    fn public_url_falls_back_when_template_unusable() {
+        let mut provider = s3_provider("minio", "MinIO 自建");
+        {
+            let s3 = &mut provider.config.s3;
+            s3.scheme = "https".to_string();
+            s3.endpoint = "minio2.chmrc.cn".to_string();
+            s3.bucket = "md-writer".to_string();
+            s3.path_style = true;
+            // 真实出现过的坏模板：占位符之间是空格，渲染出来不是合法 URL
+            s3.public_url_template = "https://{bucket} {region} {key} ".to_string();
+        }
+        assert_eq!(
+            public_url_for(&provider.config.s3, "a.png"),
+            "https://minio2.chmrc.cn/md-writer/a.png"
+        );
+    }
+
+    #[test]
+    fn normalize_fills_blank_s3_fields() {
+        let mut provider = s3_provider("minio-1", "MinIO 自建");
+        provider.preset_id = "minio".to_string();
+        {
+            let s3 = &mut provider.config.s3;
+            s3.preset_id = String::new();
+            s3.region = String::new();
+            s3.signing_service = String::new();
+            s3.payload_hash_mode = String::new();
+            s3.endpoint = "https://minio2.chmrc.cn/".to_string();
+        }
+
+        normalize_s3_provider(&mut provider);
+
+        let s3 = &provider.config.s3;
+        assert_eq!(s3.preset_id, "minio");
+        assert_eq!(s3.region, "us-east-1", "空 region 会让 SigV4 作用域失效");
+        assert_eq!(s3.signing_service, "s3");
+        assert_eq!(s3.payload_hash_mode, "sha256");
+        assert_eq!(s3.endpoint, "minio2.chmrc.cn", "endpoint 应剥离协议与前缀");
+    }
+
+    #[test]
+    fn normalize_rebuilds_broken_public_url_template() {
+        let mut provider = s3_provider("minio-1", "MinIO 自建");
+        provider.preset_id = "minio".to_string();
+        {
+            let s3 = &mut provider.config.s3;
+            s3.scheme = "https".to_string();
+            s3.endpoint = "minio2.chmrc.cn".to_string();
+            s3.bucket = "md-writer".to_string();
+            s3.path_style = true;
+            s3.public_url_template = "https://{bucket} {region} {key} ".to_string();
+        }
+
+        normalize_s3_provider(&mut provider);
+
+        assert_eq!(
+            provider.config.s3.public_url_template,
+            "{scheme}://{endpoint}/{bucket}/{key}"
+        );
+        assert_eq!(
+            public_url_for(&provider.config.s3, "a.png"),
+            "https://minio2.chmrc.cn/md-writer/a.png"
+        );
+    }
+
+    #[test]
+    fn provider_capabilities_s3_supports_delete() {
+        let caps = provider_capabilities(ImageBedProviderKind::S3);
+        assert!(caps.upload);
+        assert!(caps.delete);
+    }
+
+    #[test]
+    fn provider_capabilities_http_no_delete() {
+        let caps = provider_capabilities(ImageBedProviderKind::Http);
+        assert!(caps.upload);
+        assert!(!caps.delete);
+    }
+
+    #[test]
+    fn keyring_account_separates_credentials() {
+        // 每个凭据名独立一条钥匙串条目：共用条目会让 sessionToken 读到 secret，
+        // 请求带上非法 x-amz-security-token，MinIO 返回 403 InvalidTokenId。
+        let secret = keyring_account("minio-1", "secretAccessKey");
+        let token = keyring_account("minio-1", "sessionToken");
+        assert_ne!(secret, token);
+        assert_eq!(secret, "md-writer.imagebed.minio-1.secretaccesskey");
+        assert_eq!(token, "md-writer.imagebed.minio-1.sessiontoken");
+        // 大小写归一：前端可能传 Authorization / authorization
+        assert_eq!(
+            keyring_account("minio-1", "Authorization"),
+            keyring_account("minio-1", "authorization")
+        );
+        // 与 v1 遗留条目名区分开
+        assert_ne!(secret, legacy_keyring_account("minio-1"));
+    }
+
+    #[test]
+    fn sha256_hex_produces_64_char_hex() {
+        let hash = sha256_hex(b"hello");
+        assert_eq!(hash.len(), 64);
+        assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn hmac_sha256_produces_64_char_hex() {
+        let mac = hmac_sha256_hex(b"key", b"message");
+        assert_eq!(mac.len(), 64);
+        assert!(mac.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn sigv4_sign_produces_auth_header() {
+        let now = chrono_like::DateTime::now();
+        let headers = vec![
+            ("host".to_string(), "s3.us-east-1.amazonaws.com".to_string()),
+            ("content-type".to_string(), "image/png".to_string()),
+        ];
+        let signed = sigv4_sign_s3_put(
+            "PUT",
+            "/test-bucket/test.png",
+            "",
+            &headers,
+            b"test",
+            "sha256",
+            "AKIDTEST",
+            "SECRETKEY",
+            None,
+            "us-east-1",
+            "s3",
+            &now,
+        )
+        .unwrap();
+        assert!(signed.iter().any(|(k, _)| k == "authorization"));
+        assert!(signed.iter().any(|(k, _)| k == "x-amz-date"));
+    }
+
+    /// 回归：前端提交的 JSON（camelCase + flatten）必须能取到 secretAccessKey。
+    #[test]
+    fn deserializes_frontend_payload_with_secret() {
+        let payload = r#"{
+          "configVersion": 1,
+          "global": { "enabled": true, "keyPrefix": "md-writer" },
+          "providers": [{
+            "id": "minio-1",
+            "presetId": "minio",
+            "name": "MinIO 自建",
+            "kind": "s3",
+            "enabled": true,
+            "http": { "uploadUrl": "", "method": "POST", "fileField": "file", "headers": [],
+                      "sensitiveHeaderKeys": ["authorization"], "bodyFormat": "multipart",
+                      "urlJsonPath": "data.url" },
+            "s3": {
+              "presetId": "minio", "scheme": "https", "endpoint": "minio.chmrc.cn",
+              "bucket": "md-writer", "region": "", "accessKeyId": "chmdc",
+              "secretAccessKey": "TOP-SECRET", "pathStyle": true, "signingService": "s3",
+              "payloadHashMode": "sha256",
+              "publicUrlTemplate": "{scheme}://{endpoint}/{bucket}/{key}", "acl": null
+            }
+          }]
+        }"#;
+
+        let config: ImageBedConfigFile = serde_json::from_str(payload).expect("payload 应可反序列化");
+        let provider = &config.providers[0];
+        assert_eq!(provider.kind, ImageBedProviderKind::S3);
+        assert_eq!(provider.config.s3.access_key_id, "chmdc");
+        assert_eq!(
+            provider.config.s3.secret_access_key.as_deref(),
+            Some("TOP-SECRET"),
+            "secretAccessKey 必须在反序列化后保留，否则无法写入钥匙串"
+        );
+    }
+    #[test]
+    fn set_and_clear_secret_field_roundtrip() {
+        let mut provider = s3_provider("p1", "P1");
+        provider.config.s3.secret_access_key = None;
+        set_secret_field(&mut provider, "secretAccessKey", "S3CRET");
+        assert_eq!(
+            provider.config.s3.secret_access_key.as_deref(),
+            Some("S3CRET")
+        );
+        clear_secret_field(&mut provider, "secretAccessKey");
+        assert!(provider.config.s3.secret_access_key.is_none());
+
+        let mut http = http_provider("p2", "P2");
+        clear_secret_field(&mut http, "authorization");
+        assert!(http.config.http.headers.is_empty());
+        set_secret_field(&mut http, "authorization", "Bearer x");
+        assert_eq!(http.config.http.headers[0].value, "Bearer x");
+    }
+
+    #[test]
+    fn create_bucket_body_is_empty_for_us_east_1() {
+        assert_eq!(create_bucket_body("us-east-1"), "");
+        assert_eq!(create_bucket_body(" US-EAST-1 "), "");
+        assert_eq!(create_bucket_body(""), "");
+    }
+
+    #[test]
+    fn create_bucket_body_carries_location_constraint() {
+        let body = create_bucket_body("cn-hangzhou");
+        assert!(body.contains("<LocationConstraint>cn-hangzhou</LocationConstraint>"));
+        assert!(body.contains("CreateBucketConfiguration"));
+    }
+
+    #[test]
+    fn credential_cache_roundtrip() {
+        let account = "md-writer.imagebed.cache-test.secretaccesskey";
+        assert!(cache_get(account).is_none());
+        cache_set(account, "v1");
+        assert_eq!(cache_get(account).as_deref(), Some("v1"));
+        cache_set(account, "v2");
+        assert_eq!(cache_get(account).as_deref(), Some("v2"));
+        cache_remove(account);
+        assert!(cache_get(account).is_none());
+    }
+
+    /// 回归：SigV4 必须逐字对上参考实现。
+    /// 期望值由一份通过 AWS 官方测试向量校验的参考实现算出
+    /// （GET iam ListUsers → 5d672d79…b5d7）。这里用 Path-Style MinIO PUT。
+    /// 曾经用十六进制字符串当下一轮 HMAC key，签名恒定为错，服务端必报
+    /// SignatureDoesNotMatch；同时 content-type 被漏出 SignedHeaders。
+    #[test]
+    fn sigv4_matches_reference_implementation() {
+        let now = chrono_like::DateTime {
+            date: "20261214".to_string(),
+            time: "151800".to_string(),
+        };
+        let headers = vec![
+            ("host".to_string(), "minio2.chmrc.cn".to_string()),
+            ("content-type".to_string(), "image/png".to_string()),
+            (
+                "x-amz-content-sha256".to_string(),
+                sha256_hex(b"hello"),
+            ),
+            ("x-amz-date".to_string(), "20261214T151800Z".to_string()),
+        ];
+        let signed = sigv4_sign_s3_put(
+            "PUT",
+            "/md-writer/test/test.png",
+            "",
+            &headers,
+            b"hello",
+            "sha256",
+            "chmdc",
+            "SECRETKEY",
+            None,
+            "us-east-1",
+            "s3",
+            &now,
+        )
+        .expect("签名应成功");
+        let auth = signed
+            .iter()
+            .find(|(name, _)| name == "authorization")
+            .map(|(_, value)| value.clone())
+            .expect("应产出 authorization");
+        assert_eq!(
+            auth,
+            "AWS4-HMAC-SHA256 Credential=chmdc/20261214/us-east-1/s3/aws4_request, \
+             SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date, \
+             Signature=19c15927696b64cbae1a90a62c69a3085d293280d4a9d2d595c9a741de1e7a11"
+        );
+    }
+
+    /// 空凭据的 session token 不能进 SignedHeaders——否则服务端会当临时凭据校验，
+    /// 直接回 403 InvalidTokenId。
+    #[test]
+    fn sigv4_skips_blank_session_token() {
+        let now = chrono_like::DateTime {
+            date: "20261214".to_string(),
+            time: "151800".to_string(),
+        };
+        let headers = vec![("host".to_string(), "minio2.chmrc.cn".to_string())];
+        let signed = sigv4_sign_s3_put(
+            "PUT", "/b/k.png", "", &headers, b"x", "sha256", "ak", "sk", Some("   "),
+            "us-east-1", "s3", &now,
+        )
+        .expect("签名应成功");
+        assert!(!signed
+            .iter()
+            .any(|(name, _)| name == "x-amz-security-token"));
+    }
+}

@@ -63,6 +63,17 @@ export const TAURI_COMMANDS = {
   cancelSearch: 'cancel_search',
   listSystemFonts: 'list_system_fonts',
   checkUpdate: 'check_update',
+  imagebedListPresets: 'imagebed_list_presets',
+  readImagebedConfig: 'read_imagebed_config',
+  writeImagebedConfig: 'write_imagebed_config',
+  imagebedDeleteProvider: 'imagebed_delete_provider',
+  imagebedTestUpload: 'imagebed_test_upload',
+  imagebedUpload: 'imagebed_upload',
+  imagebedDelete: 'imagebed_delete',
+  imagebedListRecords: 'imagebed_list_records',
+  imagebedReadFileAsBase64: 'imagebed_read_file_as_base64',
+  imagebedSaveCredential: 'imagebed_save_credential',
+  imagebedCredentialPresent: 'imagebed_credential_present',
 } as const;
 
 export type TauriCommandName = (typeof TAURI_COMMANDS)[keyof typeof TAURI_COMMANDS];

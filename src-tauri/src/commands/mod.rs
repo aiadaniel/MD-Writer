@@ -4,6 +4,7 @@ pub mod document;
 pub mod fonts;
 pub mod history;
 pub mod image;
+pub mod imagebed;
 pub mod search;
 pub mod session;
 pub mod updater;
@@ -30,6 +31,12 @@ pub use history::{
     read_document_history, restore_document_history,
 };
 pub use image::{fetch_remote_image, read_local_image_data_url};
+pub use imagebed::{
+    imagebed_credential_present, imagebed_delete, imagebed_delete_provider,
+    imagebed_list_presets, imagebed_list_records,
+    imagebed_read_file_as_base64, imagebed_save_credential, imagebed_test_upload, imagebed_upload,
+    read_imagebed_config, write_imagebed_config,
+};
 pub use search::{cancel_search, search_workspace};
 pub use session::{clear_session, read_session, write_session};
 pub use updater::check_update;

@@ -628,3 +628,295 @@ pub struct AiUsageRecord {
 pub struct AiUsageFile {
     pub records: Vec<AiUsageRecord>,
 }
+
+// ---------------------------------------------------------------------------
+// 图床（Image Bed）域 DTO
+// ---------------------------------------------------------------------------
+
+/// 图床 Provider 类型。
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageBedProviderKind {
+    #[default]
+    Http,
+    S3,
+}
+
+/// 图床全局配置（`imagebed-config.json` 的 global 段）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ImageBedGlobalConfig {
+    /// 图床总开关。关闭时所有图片走 `.images/` 本地链路。
+    #[serde(default = "default_imagebed_enabled")]
+    pub enabled: bool,
+    /// 用户显式选定的默认 Provider id。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_provider_id: Option<String>,
+    /// 对象键前缀，默认 `md-writer`。
+    #[serde(default = "default_key_prefix")]
+    pub key_prefix: String,
+    /// 单文件大小上限（MB），默认 10。
+    #[serde(default = "default_max_size_mb")]
+    pub max_size_mb: u32,
+    /// 最大边长（px），0 = 不缩放，默认 2560。
+    #[serde(default = "default_max_dimension")]
+    pub max_dimension: u32,
+    /// 是否压缩，默认 false。
+    pub compress_enabled: bool,
+    /// 压缩质量 0.0–1.0，默认 0.85。
+    #[serde(default = "default_quality")]
+    pub quality: f64,
+    /// 允许的 MIME 类型列表。
+    #[serde(default = "default_allowed_mime_types")]
+    pub allowed_mime_types: Vec<String>,
+    /// 压缩时是否转 WebP（仅 PNG/JPEG），默认 false。
+    #[serde(default)]
+    pub convert_to_webp: bool,
+}
+
+fn default_imagebed_enabled() -> bool {
+    false
+}
+
+fn default_key_prefix() -> String {
+    "md-writer".to_string()
+}
+
+fn default_max_size_mb() -> u32 {
+    10
+}
+
+fn default_max_dimension() -> u32 {
+    2560
+}
+
+fn default_quality() -> f64 {
+    0.85
+}
+
+fn default_allowed_mime_types() -> Vec<String> {
+    vec![
+        "image/png".to_string(),
+        "image/jpeg".to_string(),
+        "image/webp".to_string(),
+        "image/gif".to_string(),
+        "image/svg+xml".to_string(),
+    ]
+}
+
+impl Default for ImageBedGlobalConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            default_provider_id: None,
+            key_prefix: "md-writer".to_string(),
+            max_size_mb: 10,
+            max_dimension: 2560,
+            compress_enabled: false,
+            quality: 0.85,
+            allowed_mime_types: vec![
+                "image/png".to_string(),
+                "image/jpeg".to_string(),
+                "image/webp".to_string(),
+                "image/gif".to_string(),
+                "image/svg+xml".to_string(),
+            ],
+            convert_to_webp: false,
+        }
+    }
+}
+
+/// HTTP 图床 Provider 配置。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ImageBedHttpProvider {
+    pub upload_url: String,
+    pub method: String,
+    pub file_field: String,
+    /// 非敏感 header 直接存配置；敏感 header 值存钥匙串。
+    pub headers: Vec<ImageBedHeaderEntry>,
+    /// 敏感 header 的 key 名列表（值存钥匙串）。
+    pub sensitive_header_keys: Vec<String>,
+    pub body_format: String,
+    /// JSON 路径如 `data.url`，空表示取响应正文。
+    pub url_json_path: String,
+}
+
+/// S3 图床 Provider 配置。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ImageBedS3Provider {
+    pub preset_id: String,
+    pub scheme: String,
+    pub endpoint: String,
+    pub bucket: String,
+    pub region: String,
+    /// 非密钥，直接存配置文件。
+    pub access_key_id: String,
+    /// 存系统钥匙串，配置中只存 keyringAccount 标识。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_access_key: Option<String>,
+    /// STS 临时凭据，同样存钥匙串。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_token: Option<String>,
+    pub path_style: bool,
+    pub signing_service: String,
+    pub payload_hash_mode: String,
+    pub public_url_template: String,
+    pub acl: Option<String>,
+}
+
+/// 单个图床 Provider 配置。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ImageBedProviderConfig {
+    pub id: String,
+    pub preset_id: String,
+    pub name: String,
+    pub kind: ImageBedProviderKind,
+    pub enabled: bool,
+    /// HTTP 与 S3 共用的 kind 相关字段（按 kind 取用）。
+    #[serde(flatten)]
+    pub config: ImageBedProviderFields,
+}
+
+/// HTTP / S3 共用字段容器（按 kind 区分取用哪些字段）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ImageBedProviderFields {
+    pub http: ImageBedHttpProvider,
+    pub s3: ImageBedS3Provider,
+}
+
+/// HTTP 附加头。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageBedHeaderEntry {
+    pub name: String,
+    pub value: String,
+}
+
+/// `~/.md-writer/imagebed-config.json` 顶层结构。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ImageBedConfigFile {
+    pub config_version: u32,
+    pub global: ImageBedGlobalConfig,
+    pub providers: Vec<ImageBedProviderConfig>,
+}
+
+impl Default for ImageBedConfigFile {
+    fn default() -> Self {
+        Self {
+            config_version: 1,
+            global: ImageBedGlobalConfig::default(),
+            providers: Vec::new(),
+        }
+    }
+}
+
+/// 内置 S3 兼容厂商预设。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageBedPreset {
+    pub preset_id: String,
+    pub display_name: String,
+    pub scheme: String,
+    pub endpoint: String,
+    pub region: String,
+    pub path_style: bool,
+    pub signing_service: String,
+    pub payload_hash_mode: String,
+    pub public_url_template: String,
+    /// 预设备注（设置 UI 展示用）。
+    pub note: String,
+}
+
+/// 上传请求。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadImageRequest {
+    pub provider_id: String,
+    pub object_key: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub base64: String,
+}
+
+/// 上传结果。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadResult {
+    pub url: String,
+    pub key: String,
+    pub provider_id: String,
+    pub size: u64,
+    pub mime_type: String,
+    pub sha256: String,
+}
+
+/// 上传记录（`imagebed-index.json` 数组项）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadRecord {
+    pub id: String,
+    pub provider_id: String,
+    pub url: String,
+    pub key: String,
+    pub file_name: String,
+    pub size: u64,
+    pub mime_type: String,
+    pub sha256: String,
+    pub markdown: String,
+    pub created_at_ms: u64,
+}
+
+/// `~/.md-writer/imagebed-index.json` 顶层结构。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ImageBedIndexFile {
+    pub records: Vec<UploadRecord>,
+}
+
+/// Provider 能力声明。
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub struct ProviderCapabilities {
+    pub upload: bool,
+    pub delete: bool,
+    pub list: bool,
+}
+
+/// 测试上传结果。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageBedTestResult {
+    pub ok: bool,
+    pub url: String,
+}
+
+/// 删除 Provider 结果。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageBedDeleteProviderResult {
+    pub deleted: bool,
+}
+
+/// 单个凭据写入结果。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageBedCredentialSaveResult {
+    /// 凭据键名，如 `secretAccessKey` / `authorization`。
+    pub key: String,
+    /// 实际落点：`keychain`（系统钥匙串）或 `config`（配置文件兜底）。
+    pub stored: String,
+    /// 钥匙串写入失败时的原因（`stored == "config"` 时非空）。
+    pub error: Option<String>,
+}
+
+/// 删除图片结果。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageBedDeleteResult {
+    pub remote_deleted: bool,
+}

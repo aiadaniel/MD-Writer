@@ -446,7 +446,18 @@ pub fn run() {
             ai_export_usage_csv,
             ai_run_tool,
             ai_get_sessions_stats,
-            ai_cleanup_sessions
+            ai_cleanup_sessions,
+            imagebed_list_presets,
+            read_imagebed_config,
+            write_imagebed_config,
+            imagebed_delete_provider,
+            imagebed_test_upload,
+            imagebed_upload,
+            imagebed_delete,
+            imagebed_list_records,
+            imagebed_read_file_as_base64,
+            imagebed_save_credential,
+            imagebed_credential_present
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
