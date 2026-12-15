@@ -440,8 +440,8 @@ pub fn imagebed_presets() -> &'static [ImageBedPreset] {
                 path_style: false,
                 signing_service: "s3".to_string(),
                 payload_hash_mode: "sha256".to_string(),
-                public_url_template: "https://{bucket}-{appId}.cos.{region}.myqcloud.com/{key}".to_string(),
-                note: "Bucket 需带 appId 后缀；endpoint 地域必须与桶一致；签名 service 按官方文档为 s3（早期资料写 cos，需实测确认）".to_string(),
+                public_url_template: "https://{bucket}.cos.{region}.myqcloud.com/{key}".to_string(),
+                note: "Bucket 名必须带 APPID 后缀（如 md-writer-1250000000）；endpoint 地域必须与桶一致；签名 service 按官方文档为 s3（早期资料写 cos，需实测确认）".to_string(),
             },
             ImageBedPreset {
                 preset_id: "obs-huawei".to_string(),
@@ -673,6 +673,20 @@ fn normalize_s3_provider(provider: &mut ImageBedProviderConfig) {
     // 用户旧配置里 pathStyle=true 会触发 VirtualHostDomainRequired，强制修正。
     if is_obs {
         s3.path_style = false;
+    }
+
+    // COS：Bucket 名必须带 APPID 后缀（如 md-writer-1250000000），URL 模板直接用
+    // {bucket} 即可（bucket 已含 APPID）。旧版模板用了 {appId} 占位符但
+    // public_url_for 不会替换它，会导致 URL 含字面 {appId} 文本而回退到
+    // canonical_public_url——后者对 COS 恰好也能产出正确 URL，但模板本身必须修。
+    let is_cos = s3.preset_id.trim() == "cos-tencent"
+        || provider.preset_id.trim() == "cos-tencent";
+    if is_cos {
+        // 旧配置模板含 {appId} 时重建为正确模板（bucket 已含 APPID，无需额外占位符）
+        if s3.public_url_template.contains("{appId}") {
+            s3.public_url_template =
+                "https://{bucket}.cos.{region}.myqcloud.com/{key}".to_string();
+        }
     }
 
     // 模板为空或被写成含空格的坏串（`https://{bucket} {region} {key}`）时重建，
@@ -2623,6 +2637,31 @@ mod tests {
             provider.config.s3.public_url_template,
             "{scheme}://{bucket}.{endpoint}/{key}",
             "OBS URL 模板应重建为虚拟主机风格"
+        );
+    }
+
+    #[test]
+    fn normalize_s3_provider_cos_fixes_appid_template() {
+        // 旧版 COS 模板含 {appId} 占位符但 public_url_for 不替换它，
+        // normalize 应重建为 bucket 已含 APPID 的正确模板
+        let mut provider = s3_provider("cos-1", "腾讯云 COS");
+        provider.preset_id = "cos-tencent".to_string();
+        {
+            let s3 = &mut provider.config.s3;
+            s3.preset_id = "cos-tencent".to_string();
+            s3.endpoint = "cos.ap-guangzhou.myqcloud.com".to_string();
+            s3.region = "ap-guangzhou".to_string();
+            s3.bucket = "md-writer-1250000000".to_string();
+            s3.public_url_template =
+                "https://{bucket}-{appId}.cos.{region}.myqcloud.com/{key}".to_string();
+        }
+
+        normalize_s3_provider(&mut provider);
+
+        assert_eq!(
+            provider.config.s3.public_url_template,
+            "https://{bucket}.cos.{region}.myqcloud.com/{key}",
+            "COS 模板应去掉 appId 占位符（bucket 已含 APPID 后缀）"
         );
     }
 
