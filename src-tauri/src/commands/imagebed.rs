@@ -600,6 +600,20 @@ fn encode_key(key: &str) -> String {
         .join("/")
 }
 
+/// 计算 SigV4 canonical URI（对象级请求：PUT/DELETE object）。
+///
+/// virtual-hosted 风格（bucket 在 host 里，如 OSS/AWS/COS 默认）时 canonical URI
+/// **不含 bucket**——AWS SigV4 规范明确要求资源路径只到 object（`/test/test.png`
+/// 而非 `/md-writer/test/test.png`）。带上 bucket 会让服务端按 `/test/test.png`
+/// 重算签名，直接回 SignatureDoesNotMatch。path-style 才带 bucket。
+fn canonical_object_uri(s3: &ImageBedS3Provider, key: &str) -> String {
+    if s3.path_style {
+        format!("/{}/{}", s3.bucket.trim(), key)
+    } else {
+        format!("/{}", key)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // SigV4 签名（手写实现）
 // ---------------------------------------------------------------------------
@@ -1079,6 +1093,11 @@ async fn s3_upload(
     }
     sign_headers.sort_by(|a, b| a.0.cmp(&b.0));
 
+    // Canonical URI：virtual-hosted（bucket 在 host 里）时**不能**带 bucket，
+    // 否则 OSS/AWS 按不含 bucket 的路径重算签名 → SignatureDoesNotMatch。
+    // 见 canonical_object_uri。
+    let canonical_uri = canonical_object_uri(s3, object_key);
+
     let client = imagebed_client()?;
     let mut response = None;
     let mut auto_created_bucket = false;
@@ -1087,7 +1106,7 @@ async fn s3_upload(
             "PUT",
             // 传未编码的原始路径：canonical URI 内部会做 SigV4 编码，
             // 传已编码的 key 会导致 %XX 被二次编码（% → %25），中文文件名签名必错。
-            &format!("/{}/{}", s3.bucket, object_key),
+            &canonical_uri,
             "",
             &sign_headers,
             &bytes,
@@ -1604,8 +1623,9 @@ pub async fn imagebed_delete(
 
             let signed = sigv4_sign_s3_put(
                 "DELETE",
-                // 同 PUT：传原始 key，避免 canonical URI 二次编码
-                &format!("/{}/{}", s3.bucket, key),
+                // 同 PUT：传原始 key（未编码），避免 canonical URI 二次编码；
+                // virtual-hosted 时 canonical URI 不带 bucket，见 canonical_object_uri。
+                &canonical_object_uri(s3, &key),
                 "",
                 &sign_headers,
                 &[],
@@ -2140,6 +2160,30 @@ mod tests {
             "AWS4-HMAC-SHA256 Credential=chmdc/20261214/us-east-1/s3/aws4_request, \
              SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date, \
              Signature=19c15927696b64cbae1a90a62c69a3085d293280d4a9d2d595c9a741de1e7a11"
+        );
+    }
+
+    /// 回归：virtual-hosted（OSS/AWS/COS 默认，bucket 在 host 里）时 canonical URI
+    /// **不能**带 bucket——带上会回 SignatureDoesNotMatch（2026-12 OSS 实测）。
+    /// path-style（MinIO 自建）才带 bucket。
+    #[test]
+    fn canonical_object_uri_excludes_bucket_for_virtual_hosted() {
+        let mut virtual_hosted = ImageBedS3Provider::default();
+        virtual_hosted.bucket = "md-writer".to_string();
+        virtual_hosted.path_style = false;
+        assert_eq!(
+            canonical_object_uri(&virtual_hosted, "test/test.png"),
+            "/test/test.png",
+            "virtual-hosted 的 canonical URI 不应包含 bucket"
+        );
+
+        let mut path_style = ImageBedS3Provider::default();
+        path_style.bucket = "md-writer".to_string();
+        path_style.path_style = true;
+        assert_eq!(
+            canonical_object_uri(&path_style, "test/test.png"),
+            "/md-writer/test/test.png",
+            "path-style 的 canonical URI 应包含 bucket"
         );
     }
 
