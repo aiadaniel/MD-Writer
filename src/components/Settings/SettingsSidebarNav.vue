@@ -1,5 +1,5 @@
 <script setup lang="ts">
-export type SettingsTabKey = 'appearance' | 'editor' | 'ai' | 'shortcuts' | 'save' | 'export' | 'toolbar';
+export type SettingsTabKey = 'appearance' | 'editor' | 'ai' | 'shortcuts' | 'save' | 'export' | 'toolbar' | 'imagebed';
 
 const activeTab = defineModel<SettingsTabKey>({ required: true });
 
@@ -11,6 +11,7 @@ const tabs: Array<{ key: SettingsTabKey; label: string; icon: string }> = [
   { key: 'shortcuts', label: '快捷键', icon: '⌨️' },
   { key: 'save', label: '保存', icon: '💾' },
   { key: 'export', label: '导出', icon: '📤' },
+  { key: 'imagebed', label: '图床', icon: '🖼️' },
 ];
 </script>
 

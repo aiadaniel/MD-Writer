@@ -1,0 +1,220 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp, nextTick } from 'vue';
+import { createPinia, setActivePinia } from 'pinia';
+import type { ImageBedConfigFile } from '../../../services/tauri/imagebed';
+
+const mocks = vi.hoisted(() => ({
+  writeImagebedConfig: vi.fn(),
+  imagebedSaveCredential: vi.fn(),
+  imagebedTestUpload: vi.fn(),
+  confirm: vi.fn(),
+}));
+
+vi.mock('../../../services/tauri/dialog', () => ({
+  confirm: mocks.confirm,
+  message: vi.fn(),
+}));
+
+vi.mock('../../../services/tauri/imagebed', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../services/tauri/imagebed')>();
+  return {
+    ...actual,
+    readImagebedConfig: vi.fn(),
+    writeImagebedConfig: mocks.writeImagebedConfig,
+    imagebedListPresets: vi.fn(),
+    imagebedSaveCredential: mocks.imagebedSaveCredential,
+    imagebedTestUpload: mocks.imagebedTestUpload,
+    imagebedCredentialPresent: vi.fn(async () => false),
+  };
+});
+
+import ImagebedSettingsPanel from '../ImagebedSettingsPanel.vue';
+import { useImagebedConfigStore } from '../../../stores/imagebedConfig';
+
+function mountPanel() {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const store = useImagebedConfigStore();
+  store.isLoaded = true;
+  store.presets = [
+    {
+      presetId: 'minio',
+      displayName: 'MinIO 自建',
+      scheme: 'http',
+      endpoint: 'localhost:9000',
+      region: 'us-east-1',
+      pathStyle: true,
+      signingService: 's3',
+      payloadHashMode: 'sha256',
+      publicUrlTemplate: '{scheme}://{endpoint}/{bucket}/{key}',
+      note: '',
+    },
+  ];
+  store.addProviderFromPreset('minio', 'minio-1');
+
+  const el = document.createElement('div');
+  document.body.appendChild(el);
+  const app = createApp(ImagebedSettingsPanel);
+  app.use(pinia);
+  app.mount(el);
+  return { el, store };
+}
+
+async function selectProvider(el: HTMLElement) {
+  const item = el.querySelector('.imagebed-provider-item') as HTMLElement | null;
+  item?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  await nextTick();
+}
+
+function typeSecret(el: HTMLElement, value: string) {
+  const input = el.querySelector('input[type="password"]') as HTMLInputElement;
+  input.value = value;
+  input.dispatchEvent(new Event('input'));
+  return input;
+}
+
+describe('图床设置面板：密钥链路', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    mocks.writeImagebedConfig.mockReset();
+    mocks.imagebedSaveCredential.mockReset();
+    mocks.imagebedTestUpload.mockReset();
+    mocks.confirm.mockReset();
+    mocks.confirm.mockResolvedValue(true);
+    mocks.writeImagebedConfig.mockImplementation(async (config: ImageBedConfigFile) => {
+      const copy = JSON.parse(JSON.stringify(config)) as ImageBedConfigFile;
+      for (const provider of copy.providers) {
+        delete provider.s3.secretAccessKey;
+      }
+      return copy;
+    });
+    mocks.imagebedSaveCredential.mockImplementation(
+      async (_providerId: string, key: string) => ({ key, stored: 'keychain', error: null }),
+    );
+    mocks.imagebedTestUpload.mockResolvedValue({ ok: true, url: 'https://example.com/a.png' });
+  });
+
+  it('在密码框输入密钥会写入 store', async () => {
+    const { el, store } = mountPanel();
+    await nextTick();
+    await selectProvider(el);
+
+    typeSecret(el, 'TOP-SECRET');
+    await nextTick();
+
+    expect(store.config.providers[0]?.s3.secretAccessKey).toBe('TOP-SECRET');
+  });
+
+  it('失焦时自动写入钥匙串，并显示成功提示', async () => {
+    const { el, store } = mountPanel();
+    await nextTick();
+    await selectProvider(el);
+
+    const input = typeSecret(el, 'TOP-SECRET');
+    input.dispatchEvent(new Event('change'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+
+    expect(mocks.imagebedSaveCredential).toHaveBeenCalledWith(
+      'minio-1',
+      'secretAccessKey',
+      'TOP-SECRET',
+    );
+    expect(store.credentialStatusOf('minio-1')?.stored).toBe('keychain');
+    expect(el.textContent).toContain('已写入系统钥匙串');
+  });
+
+  it('点「测试上传」会先保存配置并携带密钥', async () => {
+    const { el } = mountPanel();
+    await nextTick();
+    await selectProvider(el);
+
+    typeSecret(el, 'TOP-SECRET');
+    await nextTick();
+
+    const testBtn = Array.from(el.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('测试上传'),
+    ) as HTMLButtonElement | undefined;
+    expect(testBtn).toBeTruthy();
+    testBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+
+    const sent = mocks.writeImagebedConfig.mock.calls[0]?.[0] as ImageBedConfigFile;
+    expect(sent.providers[0]?.s3.secretAccessKey).toBe('TOP-SECRET');
+    expect(mocks.imagebedSaveCredential).toHaveBeenCalledWith(
+      'minio-1',
+      'secretAccessKey',
+      'TOP-SECRET',
+    );
+    expect(el.textContent).toContain('✓ 成功');
+  });
+
+  it('保存成功后收起编辑表单，点列表项重新展开', async () => {
+    const { el } = mountPanel();
+    await nextTick();
+    await selectProvider(el);
+    expect(el.textContent).toContain('编辑：');
+
+    const saveBtn = Array.from(el.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('保存配置'),
+    ) as HTMLButtonElement | undefined;
+    expect(saveBtn).toBeTruthy();
+    saveBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+
+    expect(el.textContent).not.toContain('编辑：');
+    expect(el.querySelector('input[type="password"]')).toBeNull();
+    expect(el.textContent).toContain('点击列表项可再次编辑');
+    expect(el.textContent).toContain('✓ 已保存');
+    // 保存/测试按钮在编辑区内，收起后一并隐藏
+    expect(el.textContent).not.toContain('保存配置');
+    expect(el.textContent).not.toContain('测试上传');
+
+    await selectProvider(el);
+    expect(el.textContent).toContain('编辑：');
+    expect(el.textContent).toContain('保存配置');
+  });
+
+  it('保存失败时保留编辑表单', async () => {
+    mocks.writeImagebedConfig.mockRejectedValueOnce(new Error('磁盘只读'));
+    const { el } = mountPanel();
+    await nextTick();
+    await selectProvider(el);
+
+    const saveBtn = Array.from(el.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('保存配置'),
+    ) as HTMLButtonElement | undefined;
+    saveBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+
+    expect(el.textContent).toContain('编辑：');
+  });
+
+  it('删除前弹确认框：取消不删，确认才删', async () => {
+    const { el, store } = mountPanel();
+    await nextTick();
+
+    const findDeleteBtn = () =>
+      Array.from(el.querySelectorAll('button')).find((btn) =>
+        btn.textContent?.trim() === '删除',
+      ) as HTMLButtonElement | undefined;
+
+    mocks.confirm.mockResolvedValueOnce(false);
+    findDeleteBtn()!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+    expect(mocks.confirm).toHaveBeenCalledTimes(1);
+    expect(mocks.confirm.mock.calls[0]?.[0]).toContain('MinIO 自建');
+    expect(store.config.providers).toHaveLength(1);
+
+    mocks.confirm.mockResolvedValueOnce(true);
+    findDeleteBtn()!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+    expect(store.config.providers).toHaveLength(0);
+  });
+});

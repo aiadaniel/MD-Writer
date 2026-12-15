@@ -13,6 +13,7 @@ import SettingsPageHeader from './SettingsPageHeader.vue';
 import SettingsSidebarNav, { type SettingsTabKey } from './SettingsSidebarNav.vue';
 import ShortcutSettingsPanel from './ShortcutSettingsPanel.vue';
 import ToolbarSettingsPanel from './ToolbarSettingsPanel.vue';
+import ImagebedSettingsPanel from './ImagebedSettingsPanel.vue';
 import { useShortcutSettings } from './useShortcutSettings';
 
 const settingsStore = useSettingsStore();
@@ -72,6 +73,10 @@ const tabMeta = {
   export: {
     title: '导出',
     description: '设置复制到微信等导出场景的排版风格。',
+  },
+  imagebed: {
+    title: '图床',
+    description: '配置图床 Provider（S3 兼容存储或自定义 HTTP），管理图片远程上传。',
   },
 } as const;
 
@@ -222,6 +227,9 @@ function onKeyDown(e: KeyboardEvent) {
                   v-model:export-image-width="settings.exportImageWidth"
                   v-model:export-image-scale="settings.exportImageScale"
                 />
+
+                <!-- 图床设置 -->
+                <ImagebedSettingsPanel v-show="activeTab === 'imagebed'" />
               </div>
             </div>
           </div>
