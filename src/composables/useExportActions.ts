@@ -3,7 +3,7 @@ import type { Node as PMNode } from '@tiptap/pm/model';
 import { writeHtml } from '../services/tauri/clipboard';
 import { message, save } from '../services/tauri/dialog';
 import {
-  fetchRemoteImageData,
+  fetchImageForDisplay,
   readLocalImageDataUrl,
   resolveDocumentImagePath,
   saveDocument,
@@ -140,12 +140,12 @@ export function useExportActions(options: {
     return btoa(binary);
   }
 
-  /** 把图片 src 解析成 data URL（本地文件走 Rust，远程走现有 fetch 命令） */
+  /** 把图片 src 解析成 data URL（本地文件走 Rust，远程先匿名后带凭据） */
   async function resolveImageDataUrl(src: string): Promise<string | null> {
     if (src.startsWith('data:')) return src;
     if (/^https?:\/\//i.test(src)) {
       try {
-        return await fetchRemoteImageData(src);
+        return await fetchImageForDisplay(src);
       } catch {
         return null;
       }

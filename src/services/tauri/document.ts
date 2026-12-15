@@ -1,5 +1,6 @@
 import { invokeCommand } from './client';
 import { TAURI_COMMANDS } from './command-names';
+import { imagebedFetchImage } from './imagebed';
 import type { HistoryOptions, SaveReason } from './history';
 
 export interface DocumentOpenResult {
@@ -88,6 +89,23 @@ export async function authorizeImageAsset(path: string) {
 
 export async function fetchRemoteImageData(url: string) {
   return invokeCommand<string>(TAURI_COMMANDS.fetchRemoteImage, { url });
+}
+
+/**
+ * 图片显示 / 内联用的统一抓取入口：先匿名抓取（公开桶直接成功）；
+ * 失败（私有桶 403 等）时回退到带图床凭据的签名抓取；仍失败返回原始 src，
+ * 由调用方降级处理（编辑器显示 broken 占位 / 导出跳过该图）。
+ */
+export async function fetchImageForDisplay(src: string): Promise<string> {
+  try {
+    return await fetchRemoteImageData(src);
+  } catch {
+    try {
+      return await imagebedFetchImage(src);
+    } catch {
+      return src;
+    }
+  }
 }
 
 export async function readLocalImageDataUrl(path: string) {

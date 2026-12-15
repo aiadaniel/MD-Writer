@@ -457,7 +457,8 @@ pub fn run() {
             imagebed_list_records,
             imagebed_read_file_as_base64,
             imagebed_save_credential,
-            imagebed_credential_present
+            imagebed_credential_present,
+            imagebed_fetch_image,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

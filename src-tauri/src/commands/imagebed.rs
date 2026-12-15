@@ -1611,6 +1611,198 @@ pub async fn imagebed_upload(request: UploadImageRequest) -> Result<UploadResult
     Ok(upload_result)
 }
 
+/// percent-decode URL 路径段，还原成原始对象键（SigV4 签名需要原始路径，
+/// 直接传 %XX 编码的 key 会被二次编码）。
+fn percent_decode_component(part: &str) -> String {
+    let bytes_in = part.as_bytes();
+    let mut bytes: Vec<u8> = Vec::with_capacity(bytes_in.len());
+    let mut i = 0;
+    while i < bytes_in.len() {
+        match bytes_in[i] {
+            b'%' if i + 2 < bytes_in.len() => {
+                let hex = std::str::from_utf8(&bytes_in[i + 1..i + 3]).unwrap_or("");
+                match u8::from_str_radix(hex, 16) {
+                    Ok(b) => {
+                        bytes.push(b);
+                        i += 3;
+                    }
+                    Err(_) => {
+                        bytes.push(b'%');
+                        i += 1;
+                    }
+                }
+            }
+            _ => {
+                bytes.push(bytes_in[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// 把文档里书写的公开 URL 反解成（Provider, 原始对象键）。
+/// 同时匹配 virtual-hosted（`https://bucket.endpoint/key`）与
+/// path-style（`https://endpoint/bucket/key`）两种形态；只匹配已启用的 S3 Provider。
+fn match_s3_provider_by_url<'a>(
+    config: &'a ImageBedConfigFile,
+    url: &str,
+) -> Option<(&'a ImageBedProviderConfig, String)> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return None;
+    }
+
+    for provider in config.providers.iter().filter(|p| p.enabled) {
+        if provider.kind != ImageBedProviderKind::S3 {
+            continue;
+        }
+        let s3 = &provider.config.s3;
+        let scheme = if s3.scheme.trim().is_empty() {
+            "https"
+        } else {
+            s3.scheme.trim()
+        };
+        let endpoint = s3.endpoint.trim().trim_start_matches('/');
+        let bucket = s3.bucket.trim();
+        if bucket.is_empty() || endpoint.is_empty() {
+            continue;
+        }
+
+        let key_part = if s3.path_style {
+            let base = format!("{}://{}/{}/", scheme, endpoint, bucket);
+            trimmed.strip_prefix(&base)
+        } else {
+            let base = format!("{}://{}.{}/", scheme, bucket, endpoint);
+            trimmed.strip_prefix(&base)
+        };
+        // 注意：不能写 `key_part?`——那会把 None 直接传播出整个函数，
+        // 导致第一个不命中的 Provider 就让整体匹配失败；这里应跳过继续尝试下一个。
+        let key_part = match key_part {
+            Some(part) => part,
+            None => continue,
+        };
+        if key_part.is_empty() {
+            continue;
+        }
+        return Some((provider, percent_decode_component(key_part)));
+    }
+    None
+}
+
+/// 带凭据抓取图床图片并转 data URL（私有桶场景）。
+///
+/// 文档里的图片 URL 仍是匿名公开形态（导出 / 发布不受影响）；编辑器显示与
+/// 导出内联时若匿名抓取失败（403），前端回退到本命令——用 Provider 的
+/// SigV4 凭据重新签名 GET，把图片内联为 data URL。
+#[tauri::command]
+pub async fn imagebed_fetch_image(url: String) -> Result<String, AppError> {
+    let config = read_imagebed_config()?;
+    let (provider, key) = match_s3_provider_by_url(&config, &url).ok_or_else(|| {
+        AppError::validation("该 URL 不属于任何已启用的图床 Provider".to_string())
+    })?;
+
+    let s3 = &provider.config.s3;
+    let secret = read_s3_secret(&provider.id)?;
+    let session_token = read_s3_session_token(&provider.id)?;
+
+    let encoded_key = encode_key(&key);
+    let endpoint = s3
+        .endpoint
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    let url = if s3.path_style {
+        format!("{}://{}/{}/{}", s3.scheme, endpoint, s3.bucket, encoded_key)
+    } else {
+        format!("{}://{}.{}/{}", s3.scheme, s3.bucket, endpoint, encoded_key)
+    };
+    let host = url
+        .strip_prefix(&format!("{}://", s3.scheme))
+        .unwrap_or(&url)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+
+    let now = chrono_like::DateTime::now();
+    let mut sign_headers = vec![
+        ("host".to_string(), host.clone()),
+        ("x-amz-date".to_string(), format!("{}T{}Z", now.date, now.time)),
+        (
+            "x-amz-content-sha256".to_string(),
+            if s3.payload_hash_mode == "unsigned" {
+                "UNSIGNED-PAYLOAD".to_string()
+            } else {
+                sha256_hex(&[])
+            },
+        ),
+    ];
+    if let Some(token) = &session_token {
+        sign_headers.push(("x-amz-security-token".to_string(), token.clone()));
+    }
+    sign_headers.sort_by(|a, b| a.0.cmp(&b.0));
+
+    // Canonical URI 与上传一致：virtual-hosted 不带 bucket（见 canonical_object_uri）。
+    let canonical_uri = canonical_object_uri(s3, &key);
+    let signed_headers = sigv4_sign_s3_put(
+        "GET",
+        &canonical_uri,
+        "",
+        &sign_headers,
+        &[],
+        &s3.payload_hash_mode,
+        &s3.access_key_id,
+        &secret,
+        session_token.as_deref(),
+        &s3.region,
+        &s3.signing_service,
+        &now,
+    )?;
+
+    let client = imagebed_client()?;
+    let mut request = client.get(&url);
+    for (name, value) in &signed_headers {
+        request = request.header(name, value);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|error| AppError::Network(format!("S3 GET 失败: {error}")))?;
+    let status = response.status();
+    if !status.is_success() {
+        let detail = response.text().await.unwrap_or_default();
+        let truncated: String = detail.chars().take(300).collect();
+        return Err(AppError::Network(format!(
+            "S3 GET HTTP 错误: {status} {truncated}"
+        )));
+    }
+
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| AppError::Network(format!("读取图片失败: {error}")))?;
+    if bytes.len() > crate::commands::image::MAX_REMOTE_IMAGE_BYTES {
+        return Err(AppError::Network(format!(
+            "图片过大: {} bytes",
+            bytes.len()
+        )));
+    }
+
+    let mime = crate::commands::image::resolve_image_mime(&content_type, &bytes)?;
+    let data_url = format!(
+        "data:{};base64,{}",
+        mime,
+        general_purpose::STANDARD.encode(&bytes)
+    );
+    Ok(data_url)
+}
+
 #[tauri::command]
 pub async fn imagebed_delete(
     provider_id: String,
@@ -2282,5 +2474,73 @@ mod tests {
         assert!(!signed
             .iter()
             .any(|(name, _)| name == "x-amz-security-token"));
+    }
+
+    fn config_with(providers: Vec<ImageBedProviderConfig>) -> ImageBedConfigFile {
+        ImageBedConfigFile {
+            config_version: 1,
+            global: ImageBedGlobalConfig::default(),
+            providers,
+        }
+    }
+
+    /// 私有桶 URL 反解：path-style 与 virtual-hosted 两种形态都应命中，
+    /// 中文 key 需 percent-decode 还原；停用 / HTTP Provider / 不匹配的 URL 返回 None。
+    #[test]
+    fn match_s3_provider_by_url_resolves_key() {
+        let mut path_style = s3_provider("minio", "MinIO");
+        path_style.config.s3.endpoint = "minio2.chmrc.cn".to_string();
+        path_style.config.s3.bucket = "md-writer".to_string();
+        path_style.config.s3.path_style = true;
+
+        let mut virtual_hosted = s3_provider("oss", "OSS");
+        virtual_hosted.config.s3.endpoint = "oss-cn-hangzhou.aliyuncs.com".to_string();
+        virtual_hosted.config.s3.bucket = "my-bucket".to_string();
+        virtual_hosted.config.s3.path_style = false;
+
+        let mut disabled = s3_provider("off", "停用");
+        disabled.enabled = false;
+
+        let config = config_with(vec![
+            path_style,
+            virtual_hosted,
+            disabled,
+            http_provider("http", "HTTP"),
+        ]);
+
+        // path-style + 中文 key
+        let (provider, key) = match_s3_provider_by_url(
+            &config,
+            "https://minio2.chmrc.cn/md-writer/md-writer/%E5%85%B6%E4%BB%96/image.png",
+        )
+        .expect("path-style URL 应命中");
+        assert_eq!(provider.id, "minio");
+        assert_eq!(key, "md-writer/其他/image.png");
+
+        // virtual-hosted
+        let (provider, key) = match_s3_provider_by_url(
+            &config,
+            "https://my-bucket.oss-cn-hangzhou.aliyuncs.com/photos/a.png",
+        )
+        .expect("virtual-hosted URL 应命中");
+        assert_eq!(provider.id, "oss");
+        assert_eq!(key, "photos/a.png");
+
+        // 停用 / HTTP / 非图床 URL 均不命中
+        assert!(match_s3_provider_by_url(&config, "https://minio2.chmrc.cn/other/b.png").is_none());
+        assert!(match_s3_provider_by_url(
+            &config,
+            "https://example.com/img.png"
+        )
+        .is_none());
+        assert!(match_s3_provider_by_url(&config, "not a url").is_none());
+    }
+
+    #[test]
+    fn percent_decode_component_restores_key() {
+        assert_eq!(percent_decode_component("md-writer/%E5%85%B6%E4%BB%96/image.png"), "md-writer/其他/image.png");
+        assert_eq!(percent_decode_component("a%2Fb.png"), "a/b.png");
+        assert_eq!(percent_decode_component("plain.png"), "plain.png");
+        assert_eq!(percent_decode_component("%E4%B8%AD"), "中");
     }
 }

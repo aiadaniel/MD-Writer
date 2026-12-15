@@ -707,6 +707,23 @@ html.dark .tiptap-editor pre code {
   display: block;
 }
 
+/* 图片加载失败（URL 不可访问 / 非图片）时的可见占位，避免静默空白 */
+.tiptap-editor .mk-image-shell.is-broken img.mk-image {
+  visibility: hidden;
+}
+
+.tiptap-editor .mk-image-shell.is-broken .mk-image-frame::after {
+  content: '图片加载失败（URL 无法访问）';
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted-color);
+  border: 1px dashed var(--border-color);
+  border-radius: 4px;
+  padding: 4px 8px;
+}
+
 /* 缩放手柄：默认隐藏，选中图片时显现，仅编辑器内交互，不进入 md/HTML */
 .tiptap-editor .mk-image-resize-handle {
   position: absolute;

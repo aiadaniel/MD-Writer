@@ -74,6 +74,7 @@ export const TAURI_COMMANDS = {
   imagebedReadFileAsBase64: 'imagebed_read_file_as_base64',
   imagebedSaveCredential: 'imagebed_save_credential',
   imagebedCredentialPresent: 'imagebed_credential_present',
+  imagebedFetchImage: 'imagebed_fetch_image',
 } as const;
 
 export type TauriCommandName = (typeof TAURI_COMMANDS)[keyof typeof TAURI_COMMANDS];

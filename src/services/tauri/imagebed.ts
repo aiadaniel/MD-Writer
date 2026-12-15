@@ -192,6 +192,14 @@ export async function imagebedCredentialPresent(
   return invokeCommand<boolean>(TAURI_COMMANDS.imagebedCredentialPresent, { providerId, key });
 }
 
+/**
+ * 带凭据抓取图床图片（私有桶场景）：Rust 端把 URL 反解成 Provider + 对象键，
+ * 用 SigV4 签名 GET 拉回并转 data URL。URL 不属于任何已启用 Provider 时报错。
+ */
+export async function imagebedFetchImage(url: string): Promise<string> {
+  return invokeCommand<string>(TAURI_COMMANDS.imagebedFetchImage, { url });
+}
+
 /** 上传图片。 */
 export async function imagebedUpload(request: UploadImageRequest): Promise<UploadResult> {
   return invokeCommand<UploadResult>(TAURI_COMMANDS.imagebedUpload, { request });

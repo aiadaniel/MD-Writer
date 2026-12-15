@@ -177,8 +177,10 @@ function runWithRemoteImageConcurrency<T>(task: () => Promise<T>): Promise<T> {
 
 function getRemoteImageFetcher(): RemoteImageFetcher {
   remoteImageFetcher ??= async (src: string) => {
-    const { fetchRemoteImageData } = await import('../../../../services/tauri/document');
-    return fetchRemoteImageData(src);
+    // 先匿名抓取（公开桶直接成功）；私有桶 403 时回退到带图床凭据的
+    // 签名抓取（imagebed_fetch_image），仍失败抛错由调用方降级。
+    const { fetchImageForDisplay } = await import('../../../../services/tauri/document');
+    return fetchImageForDisplay(src);
   };
   return remoteImageFetcher;
 }
@@ -375,6 +377,14 @@ export const CustomImage = Image.extend({
       image.draggable = false;
       frame.appendChild(image);
 
+      // 加载失败（URL 不可访问 / 非图片）时标记 broken，给出可见占位而不是静默空白。
+      image.addEventListener('error', () => {
+        dom.classList.add('is-broken');
+      });
+      image.addEventListener('load', () => {
+        dom.classList.remove('is-broken');
+      });
+
       // 缩放手柄（仅当图片被选中时由 CSS 激活，纯展示层交互）
       const handleLeft = document.createElement('span');
       handleLeft.className = 'mk-image-resize-handle handle-left';
@@ -443,11 +453,18 @@ export const CustomImage = Image.extend({
 
         if (isRemoteImageSrc(attrs.src)) {
           const requestId = ++displayRequestId;
-          void getRemoteImageDisplaySrc(attrs.src).then((displaySrc) => {
-            if (requestId === displayRequestId) {
-              if (image.src !== displaySrc) {
-                image.src = displaySrc;
-              }
+          void getRemoteImageDisplaySrc(attrs.src).then((resolvedSrc) => {
+            if (requestId !== displayRequestId) {
+              return;
+            }
+            if (resolvedSrc === attrs.src) {
+              // Rust 抓取失败（403/404/网络/非图片）：保留原始 URL 直接加载，
+              // 仍失败时由 img error 事件标记 broken，避免静默空白。
+              console.warn(`[image] 远程图片抓取失败，回退直接加载: ${attrs.src}`);
+              return;
+            }
+            if (image.src !== resolvedSrc) {
+              image.src = resolvedSrc;
             }
           });
         } else if (isLocalImageSrc(attrs.src)) {
