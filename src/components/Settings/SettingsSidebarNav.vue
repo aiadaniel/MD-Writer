@@ -7,11 +7,11 @@ const tabs: Array<{ key: SettingsTabKey; label: string; icon: string }> = [
   { key: 'appearance', label: '外观', icon: '🎨' },
   { key: 'editor', label: '编辑器', icon: '✏️' },
   { key: 'toolbar', label: '工具栏', icon: '🛠️' },
+  { key: 'imagebed', label: '图床', icon: '🖼️' },
   { key: 'ai', label: 'AI', icon: '✨' },
   { key: 'shortcuts', label: '快捷键', icon: '⌨️' },
   { key: 'save', label: '保存', icon: '💾' },
   { key: 'export', label: '导出', icon: '📤' },
-  { key: 'imagebed', label: '图床', icon: '🖼️' },
 ];
 </script>
 

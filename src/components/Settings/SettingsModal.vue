@@ -69,6 +69,10 @@ const tabMeta = {
     title: '工具栏',
     description: '自定义顶部工具栏的分组、按钮和布局。',
   },
+  imagebed: {
+    title: '图床',
+    description: '配置图床 Provider（S3 兼容存储或自定义 HTTP），管理图片远程上传。',
+  },
   ai: {
     title: 'AI 配置',
     description: '配置 AI Provider（本地 Ollama 或远程模型服务）、缺省模型与高级参数。',
@@ -85,26 +89,15 @@ const tabMeta = {
     title: '导出',
     description: '设置复制到微信等导出场景的排版风格。',
   },
-  imagebed: {
-    title: '图床',
-    description: '配置图床 Provider（S3 兼容存储或自定义 HTTP），管理图片远程上传。',
-  },
 } as const;
 
 const activeTabMeta = computed(() => tabMeta[activeTab.value]);
 const currentThemeName = computed(() => settingsStore.currentTheme?.name ?? '未选择主题');
 
-// 关闭弹窗
+// 关闭弹窗（仅头部 × 与 Esc 触发；点遮罩/空白处不关闭）
 function close() {
   settingsStore.closeModal();
   cancelEdit();
-}
-
-// 点击遮罩关闭
-function onOverlayClick(e: MouseEvent) {
-  if (e.target === e.currentTarget) {
-    close();
-  }
 }
 
 // 重置设置
@@ -135,19 +128,20 @@ function onKeyDown(e: KeyboardEvent) {
         v-if="settingsStore.isModalOpen"
         class="fixed inset-0 z-50 flex items-center justify-center bg-black/40"
         tabindex="-1"
-        @click="onOverlayClick"
         @keydown="onKeyDown"
       >
         <div
           class="rounded-xl shadow-2xl w-[1040px] max-w-[94vw] max-h-[84vh] overflow-hidden flex flex-col"
           style="background-color: var(--bg-color); color: var(--text-color)"
-          @click.stop
         >
           <!-- 头部 -->
           <SettingsModalHeader @close="close" />
 
-          <!-- 主体 -->
-          <div class="flex flex-1 overflow-hidden settings-shell">
+          <!-- 主体（吞点击边界：侧栏 + 内容区，点这里不关闭；其余空白区域关闭） -->
+          <div
+            class="flex flex-1 overflow-hidden settings-shell"
+            @click.stop
+          >
             <!-- 侧边导航 -->
             <SettingsSidebarNav v-model="activeTab" />
 
