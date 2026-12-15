@@ -62,7 +62,7 @@ describe('imagebedConfig store: 凭据保存链路', () => {
     mocks.imagebedListPresets.mockResolvedValue(PRESETS);
     mocks.imagebedSaveCredential.mockImplementation(
       async (_providerId: string, key: string, _value: string) => {
-        return { key, stored: 'keychain' as const, error: null };
+        return { key, stored: 'encrypted' as const, error: null };
       },
     );
     // 模拟 Rust write_imagebed_config：剥离凭据 + 补齐派生字段（与真实实现一致）
@@ -134,7 +134,7 @@ describe('imagebedConfig store: 凭据保存链路', () => {
     );
     expect(store.credentialStatusOf('minio-1')).toEqual({
       key: 'secretAccessKey',
-      stored: 'keychain',
+      stored: 'encrypted',
       error: null,
     });
   });

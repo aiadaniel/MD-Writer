@@ -47,8 +47,12 @@ export interface ImageBedS3Provider {
   bucket: string;
   region: string;
   accessKeyId: string;
-  /** 存系统钥匙串，前端不持有明文。 */
+  /**
+   * Secret Access Key。落盘时由 Rust 端 AES-256-GCM 加密（`enc:v1:` 前缀），
+   * 读取时解密为明文；前端持有的是内存态明文。
+   */
   secretAccessKey?: string;
+  /** STS 临时凭据，同样加密存储。 */
   sessionToken?: string;
   pathStyle: boolean;
   signingService: string;
@@ -136,8 +140,8 @@ export interface ImageBedDeleteProviderResult {
 /** 单个凭据写入结果。 */
 export interface ImageBedCredentialSaveResult {
   key: string;
-  /** `keychain`：已写入系统钥匙串；`config`：回退存配置文件；`saved`：查询得知已存在（来源未知）。 */
-  stored: 'keychain' | 'config' | 'saved';
+  /** `encrypted`：已加密写入配置文件；`saved`：查询得知已存在（来源未知）。 */
+  stored: 'encrypted' | 'saved';
   error?: string | null;
 }
 
@@ -156,12 +160,12 @@ export async function readImagebedConfig(): Promise<ImageBedConfigFile> {
   return invokeCommand<ImageBedConfigFile>(TAURI_COMMANDS.readImagebedConfig);
 }
 
-/** 写入图床配置（Rust 端校验 + 凭据写入钥匙串后落盘）。 */
+/** 写入图床配置（Rust 端校验 + 凭据加密后落盘）。 */
 export async function writeImagebedConfig(config: ImageBedConfigFile): Promise<ImageBedConfigFile> {
   return invokeCommand<ImageBedConfigFile>(TAURI_COMMANDS.writeImagebedConfig, { config });
 }
 
-/** 删除 Provider 实例及其钥匙串条目。 */
+/** 删除 Provider 实例及其加密凭据。 */
 export async function imagebedDeleteProvider(providerId: string): Promise<ImageBedDeleteProviderResult> {
   return invokeCommand<ImageBedDeleteProviderResult>(TAURI_COMMANDS.imagebedDeleteProvider, { providerId });
 }
@@ -171,7 +175,7 @@ export async function imagebedTestUpload(providerId: string): Promise<ImageBedTe
   return invokeCommand<ImageBedTestResult>(TAURI_COMMANDS.imagebedTestUpload, { providerId });
 }
 
-/** 把单个凭据（如 secretAccessKey）写入系统钥匙串，钥匙串不可用时回退存配置文件。 */
+/** 把单个凭据（如 secretAccessKey）加密后写入配置文件。 */
 export async function imagebedSaveCredential(
   providerId: string,
   key: string,
@@ -184,7 +188,7 @@ export async function imagebedSaveCredential(
   });
 }
 
-/** 查询某 Provider 是否已保存该凭据（钥匙串或配置文件）。 */
+/** 查询某 Provider 是否已保存该凭据（配置文件加密字段）。 */
 export async function imagebedCredentialPresent(
   providerId: string,
   key: string,

@@ -92,7 +92,7 @@ export const useImagebedConfigStore = defineStore('imagebedConfig', {
       providers: [],
     } as ImageBedConfigFile,
     presets: [] as ImageBedPreset[],
-    /** 每个 Provider 最近一次凭据写入结果（keychain / config 兜底 / 错误原因）。 */
+    /** 每个 Provider 最近一次凭据写入结果（加密存配置 / 明文降级 / 错误原因）。 */
     credentialStatus: {} as Record<string, ImageBedCredentialSaveResult>,
     isLoaded: false,
     isSaving: false,
@@ -160,9 +160,9 @@ export const useImagebedConfigStore = defineStore('imagebedConfig', {
       this.isLoaded = true;
     },
 
-    /** 整体保存：先落盘配置（Provider 必须先存在于磁盘），
-     *  再把内存中的凭据逐条交给 Rust 写入系统钥匙串。
-     *  不覆盖本地 config——Rust 返回值已剥离 secret，整体覆盖会清空 UI 输入框
+    /** 整体保存：先落盘配置（Rust 端加密凭据），
+     *  再把内存中的凭据逐条交给 Rust 加密写入配置文件。
+     *  不覆盖本地 config——Rust 返回值已剥离凭据，整体覆盖会清空 UI 输入框
      *  和用户清空的字段（如 Region）。 */
     async save() {
       const run = saveChain.then(() => this.runSave());
@@ -191,7 +191,7 @@ export const useImagebedConfigStore = defineStore('imagebedConfig', {
       }
     },
 
-    /** 把内存中的所有凭据逐条写入 Rust 端（钥匙串优先，失败回退配置文件）。 */
+    /** 把内存中的所有凭据逐条交给 Rust 端加密写入配置文件。 */
     async persistCredentials(): Promise<void> {
       for (const provider of this.config.providers) {
         if (provider.kind === 's3') {
@@ -217,7 +217,7 @@ export const useImagebedConfigStore = defineStore('imagebedConfig', {
       }
     },
 
-    /** 查询磁盘/钥匙串里是否已有该凭据（重新打开设置面板时用于提示「已保存过」）。 */
+    /** 查询磁盘上是否已有该凭据（重新打开设置面板时用于提示「已保存过」）。 */
     async refreshCredentialStatus(providerId: string, key = 'secretAccessKey'): Promise<void> {
       if (this.credentialStatus[providerId]) return;
       try {
@@ -236,7 +236,7 @@ export const useImagebedConfigStore = defineStore('imagebedConfig', {
       } catch (error) {
         this.credentialStatus[providerId] = {
           key,
-          stored: 'config',
+          stored: 'plain',
           error: errorToText(error),
         };
       }

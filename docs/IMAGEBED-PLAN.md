@@ -61,7 +61,7 @@ imagebedUpload   saveDocumentImage（现有链路）
 设计原则：
 
 - **图床是显式启用的替代通道**：默认 `enabled: false`；只要图床没开，所有现有行为逐字保留，包括未保存文档的提示语。
-- **配置与主设置隔离**：图床配置（不含凭据）放独立文件，不动 `CURRENT_CONFIG_VERSION`（当前 17），避免凭据进入会随主设置迁移/备份的文件；凭据（S3 的 `secretAccessKey`/`sessionToken`、HTTP headers 中的 token）统一存系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service），配置文件中只存非敏感字段。
+- **配置与主设置隔离**：图床配置（不含凭据）放独立文件，不动 `CURRENT_CONFIG_VERSION`（当前 17），避免凭据进入会随主设置迁移/备份的文件；凭据（S3 的 `secretAccessKey`/`sessionToken`、HTTP headers 中的 token）经 AES-256-GCM 加密后统一存配置文件（`enc:v1:` 前缀，密钥由本机用户目录派生），配置文件中不含明文；升级前存系统钥匙串的凭据在读取时自动迁移为加密存储。
 - **Rust 负责网络与签名，前端负责交互与图片处理**：与现有 Tauri command 分层一致。
 - **能力探测而非假设**：每个 Provider 声明支持的能力（上传 / 删除 / 列表），UI 按能力显示按钮。
 
@@ -74,10 +74,10 @@ imagebedUpload   saveDocumentImage（现有链路）
 - `imagebed-config.json`：`{ configVersion: 1, global: {...}, providers: [...] }`
   - `global`：`enabled`、`defaultProviderId`、`keyPrefix`（默认 `md-writer`，可自定义）、`maxSizeMb`（默认 10）、`maxDimension`（默认 2560，0 表示不缩放）、`compressEnabled`（默认 false）、`quality`（默认 0.85）、`allowedMimeTypes`
   - `providers[]`：`id`、`presetId`、`name`、`kind`（`http` | `s3`）、`enabled` 及 kind 相关字段
-    - HTTP：`uploadUrl`、`method`（默认 POST）、`fileField`（默认 `file`）、`headers: Record<string,string>`（敏感值存系统钥匙串，非敏感 header 直接存配置；敏感 header 由 `sensitiveHeaderKeys: string[]` 显式声明，默认 `["authorization"]`）、`bodyFormat`（`multipart` | `raw`）、`urlJsonPath`（如 `data.url`，空表示取响应正文）
+    - HTTP：`uploadUrl`、`method`（默认 POST）、`fileField`（默认 `file`）、`headers: Record<string,string>`（敏感值加密后存配置文件，非敏感 header 直接存配置；敏感 header 由 `sensitiveHeaderKeys: string[]` 显式声明，默认 `["authorization"]`）、`bodyFormat`（`multipart` | `raw`）、`urlJsonPath`（如 `data.url`，空表示取响应正文）
     - S3：`presetId`（指向 §4.4 厂商预设）、`scheme`（`https` | `http`）、`endpoint`、`bucket`、`region`、`accessKeyId`（非密钥，直接存配置文件）、`secretAccessKey`（存系统钥匙串，配置中只存 `keyringAccount` 标识）、`sessionToken`（可选，用于 STS 临时凭据，同样存钥匙串）、`pathStyle`、`signingService`（V4 签名 service，默认 `s3`）、`payloadHashMode`（`sha256` | `unsigned`，OBS 必须 `unsigned`）、`publicUrlTemplate`、`acl`
     - **`keyringAccount`**：每个 Provider 的凭据在钥匙串中的定位标识，格式为 `md-writer.imagebed.{providerId}`（自动生成，用户不可编辑）。`write_imagebed_config` 接收完整配置（含明文凭据字段），在 Rust 侧将凭据字段提取写入钥匙串后，从返回的配置中剥离明文凭据只保留 `keyringAccount` 与非敏感字段。前端读取配置时拿到的已是剥离后的版本，凭据明文仅存在于上传/签名那一刻的 Rust 侧内存中。
-    - **凭据字段**：`secretAccessKey`、`sessionToken` 及 HTTP `headers` 中的敏感值不落盘到配置文件，而是存入系统钥匙串（`keyring` crate），配置中只存非敏感标识（如 `keyringAccount` 用于定位钥匙串条目）；上传时从钥匙串读取明文供 Rust 端签名/请求使用。
+    - **凭据字段**：`secretAccessKey`、`sessionToken` 及 HTTP `headers` 中的敏感值以 `enc:v1:` 前缀加密后落盘配置文件；上传时 Rust 端解密为明文供签名/请求使用。
 - `imagebed-index.json`：上传记录 `UploadRecord[]`：`id`、`providerId`、`url`、`key`、`fileName`、`size`、`mimeType`、`sha256`、`markdown`、`createdAtMs`。
 
 **对象键（key）命名规范（跨图床统一）**：凡是需要区分目录/桶的图床（S3 兼容、以及支持自定义目录的 HTTP 图床），对象键采用 `{keyPrefix}/{文件名称}/图片文件名称.后缀` 格式。`keyPrefix` 是全局可配置项，默认值 `md-writer`，用户可自行修改（如改为 `blog` 或 `notes/2026`）；未保存文档使用 `{keyPrefix}/未命名文档/`。例如文档 `项目计划.md` 中粘贴 `架构图.png` → 默认 key 为 `md-writer/项目计划/架构图.png`。规则详见 §4.5。
@@ -168,10 +168,10 @@ trait ImageBedProvider: Send + Sync {
 | --- | --- | --- | --- |
 | `imagebed_list_presets` | 无 | `ImageBedPreset[]` | 无失败路径 |
 | `read_imagebed_config` | 无 | `ImageBedConfigFile`（缺文件时返回默认值） | IO 错误 → `AppError::Native` |
-| `write_imagebed_config` | `ImageBedConfigFile`（含明文凭据字段） | 规范化后的 `ImageBedConfigFile`（凭据已剥离，仅保留 `keyringAccount` 与非敏感字段） | 校验失败 → `AppError::Validation`（id 重复、URL 非 http(s)、必填缺失）；凭据写入钥匙串失败 → `AppError::Native` |
-| `imagebed_save_credential` | `{ providerId, key, value }` | `{ key, stored, error? }` | 单条凭据落钥匙串；`stored=keychain` 成功、`stored=config` 表示钥匙串不可用已回退存配置文件（`error` 带原因），UI 据此提示 |
+| `write_imagebed_config` | `ImageBedConfigFile`（含明文凭据字段） | 规范化后的 `ImageBedConfigFile`（凭据已剥离） | 校验失败 → `AppError::Validation`（id 重复、URL 非 http(s)、必填缺失）；凭据加密失败 → `AppError::Native` |
+| `imagebed_save_credential` | `{ providerId, key, value }` | `{ key, stored, error? }` | 单条凭据加密后落配置文件；`stored=encrypted` 成功、`stored=plain` 表示加密失败（`error` 带原因），UI 据此提示 |
 | `imagebed_credential_present` | `{ providerId, key }` | `boolean` | 重新打开设置面板时判断「是否已存过密钥」，避免用户误以为没保存 |
-| `imagebed_delete_provider` | `{ providerId }` | `{ deleted: true }` | 删除 Provider 实例及其钥匙串条目（`secretAccessKey` / `sessionToken` / 敏感 header 值）；远端对象不删除 |
+| `imagebed_delete_provider` | `{ providerId }` | `{ deleted: true }` | 删除 Provider 实例及其加密凭据字段；远端对象不删除 |
 | `imagebed_test_upload` | `{ providerId }` | `{ ok: true, url }` | 上传失败 → `AppError::Network`，错误信息含状态码但不含密钥 |
 | `imagebed_upload` | `UploadImageRequest`（§4.2） | `UploadResult`（§4.2） | 同上；写索引失败单独告警但不撤销已上传对象 |
 | `imagebed_delete` | `{ providerId, key }` | `{ remoteDeleted: boolean }` | 远端失败 → `AppError::Network`；能力不支持时只删本地记录并返回 `remoteDeleted:false` |
@@ -185,7 +185,7 @@ trait ImageBedProvider: Send + Sync {
 
 ### PR1：配置层与 Rust 命令骨架
 
-新增 `src/services/tauri/imagebed.ts`、`src/stores/imagebedConfig.ts`、`src-tauri/src/commands/imagebed.rs`；修改 `src-tauri/src/models.rs`、`src-tauri/src/commands/mod.rs`、`src-tauri/src/lib.rs`、`src/services/tauri/command-names.ts`；在 `Cargo.toml` 新增 `keyring` crate 依赖。
+新增 `src/services/tauri/imagebed.ts`、`src/stores/imagebedConfig.ts`、`src-tauri/src/commands/imagebed.rs`；修改 `src-tauri/src/models.rs`、`src-tauri/src/commands/mod.rs`、`src-tauri/src/lib.rs`、`src/services/tauri/command-names.ts`；在 `Cargo.toml` 新增 `keyring` crate 依赖（凭据加密方案实施后改为 `aes-gcm`，`keyring` 仅保留用于旧版凭据迁移读取）。
 
 验收：缺文件时读回默认配置（`enabled: false`）；写入校验 id 唯一、URL 协议、必填字段并原子写；`write_imagebed_config` 接收含明文凭据的配置，Rust 侧将凭据写入钥匙串后返回剥离版本（配置文件中 grep 不到明文 AK/SK）；`imagebed_delete_provider` 删除实例时同步清除钥匙串条目；`read_imagebed_config` 返回剥离后的配置；`settings.json` 不受影响。测试：Rust 配置 roundtrip/校验/钥匙串读写/删除清理单测、`src/services/tauri/__tests__/imagebed.spec.ts`、`src/stores/__tests__/imagebedConfig.spec.ts`。
 
@@ -268,7 +268,7 @@ trait ImageBedProvider: Send + Sync {
 
 - **Vitest**（`vitest.config.ts`：node 环境，仅 `src/**/__tests__/**/*.spec.ts`）：store 状态与增删默认值、service 参数映射、上传调度三分支、校验纯函数。canvas 相关逻辑把参数计算抽成纯函数，DOM 部分用 mock。
 - **Rust**（模块内 `#[cfg(test)]`）：配置读写与校验（临时目录）、原子写与 .bak 行为、SigV4 固定向量、HTTP mock server（注意 `no_proxy()` 对 loopback 的处理）、索引并发追加、错误信息脱敏。
-- **安全测试**：凭据存系统钥匙串（配置文件中不含明文 AK/SK/token，`write_imagebed_config` 返回剥离版本，`imagebed_delete_provider` 清除钥匙串条目）、钥匙串读取失败返回明确错误不自动回退、错误消息脱敏（AK/SK、header token 不出现在任何返回文本）、SSRF 地址黑名单（含 MinIO 本地例外开关）、MIME 伪装（扩展名与实际字节不符时拒绝）、SVG 默认禁用。
+- **安全测试**：凭据加密存配置文件（配置文件中不含明文 AK/SK/token，`write_imagebed_config` 返回剥离版本，`imagebed_delete_provider` 移除加密字段）、解密失败返回明确错误不自动回退、错误消息脱敏（AK/SK、header token 不出现在任何返回文本）、SSRF 地址黑名单（含 MinIO 本地例外开关）、MIME 伪装（扩展名与实际字节不符时拒绝）、SVG 默认禁用。
 - **人工端到端清单**：粘贴/拖入（保存与未保存、多图、超大图）、图床关闭时的 `.images/` 回归、HTTP 与 S3 各一次真实上传、删除一致性、含远程图片的编辑器显示与三类导出、设置项重载后持久化、配置中的 `keyPrefix` 与缩放/压缩参数确实生效。
 
 ## 8. 风险清单
@@ -279,8 +279,8 @@ trait ImageBedProvider: Send + Sync {
 | S3 兼容厂商差异（path-style、自定义域名、region 为空） | §4.4 内置七种预设（细节已按官方文档核实）；全部显式配置；固定向量 + 有测试环境的厂商真实验证，无环境厂商标注「未实测」 |
 | OSS 新用户（2025-03-20 后开通）内地地域无法用默认外网域名做数据 API | 预设备注与设置 UI 提示：须绑定自定义域名（CNAME）后再用；属厂商策略，应用侧无法绕过 |
 | 企业 SSO / IAM 临时凭据过期导致上传失败 | 配置已支持 `sessionToken` 手填 STS 凭据；自动获取与刷新列为后续 PR，凭据过期时给出明确提示 |
-| 凭据存储安全性 | 凭据统一存系统钥匙串（OS 级加密，受用户登录态保护），不落盘到应用配置文件；代码层不打印凭据，错误信息脱敏 |
-| 钥匙串锁定 / 拒绝授权 | 写入回退存配置文件并在 UI 提示降级（`stored=config`）；读取按「钥匙串 → 配置文件」两级查找，两级皆无时返回明确错误，不重试 |
+| 凭据存储安全性 | 凭据统一 AES-256-GCM 加密后存配置文件（机器绑定密钥，同机同用户可解密、跨机不可解密），配置文件不含明文；代码层不打印凭据，错误信息脱敏 |
+| 加密失败 / 解密失败 | 加密失败时 UI 提示降级（`stored=plain`）；解密失败（配置文件被拷到其他机器/用户）时该凭据视为未配置，返回明确错误，其余配置不中断 |
 | base64 经 IPC 的大内存开销 | 前端先压缩、默认 10MB 上限、Rust 双端校验 |
 | 上传中切换/删除 Provider | 上传时快照配置，UI 临时锁定 |
 | 远程 URL 与本地 `.images/` 混用 | 由「图床总开关」单一决策，不做静默回退 |
@@ -315,6 +315,6 @@ trait ImageBedProvider: Send + Sync {
 3. 从预设添加阿里云 OSS / 腾讯云 COS 等实例，拖入多张图片 → 全部上传成功，默认对象键形如 `md-writer/项目计划/架构图.png`；把 `keyPrefix` 改为自定义值（如 `blog`）后上传，键形如 `blog/项目计划/架构图.png`。图片管理界面可见记录。
 4. 复制 URL / Markdown、删除远端与记录、按 Provider 筛选与搜索均可用。
 5. 超过大小上限或非白名单格式有明确提示，不产生上传请求；开启压缩后大图尺寸/体积下降且宽高 fragment 正确。
-6. 配置文件中无明文凭据（`write_imagebed_config` 返回剥离版本，凭据存系统钥匙串，`imagebed_delete_provider` 清除钥匙串条目）；钥匙串锁定时上传给出明确提示不自动回退；错误信息、日志中不出现 AK/SK 或 header token；向内网地址配置端点被拒绝（除非显式开启本地端点开关）。
+6. 配置文件中无明文凭据（`write_imagebed_config` 返回剥离版本，凭据加密存配置文件，`imagebed_delete_provider` 移除加密字段）；解密失败时上传给出明确提示不自动回退；错误信息、日志中不出现 AK/SK 或 header token；向内网地址配置端点被拒绝（除非显式开启本地端点开关）。
 7. `bun run test`、`bun run lint`、`bun run build`、`cargo test` 全部通过。
 8. 「本地图片一键上传图床」：预览准确、替换保留 fragment、dirty 文档跳过并汇总、部分失败保留本地引用、重跑不重复上传。

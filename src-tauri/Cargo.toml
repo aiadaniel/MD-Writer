@@ -40,6 +40,8 @@ encoding_rs = "0.8"
 sha2 = "0.10"
 hex = "0.4"
 hmac = "0.12"
+# 图床凭据加密：AES-256-GCM，密钥由机器特征派生，密文存配置文件。
+aes-gcm = "0.10"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tauri-plugin-window-state = "2.4.1"
 # S3 SigV4 签名

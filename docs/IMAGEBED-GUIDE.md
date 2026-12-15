@@ -31,19 +31,19 @@ MD Writer 支持将图片上传到远程图床，替代默认的本地 `.images/
 - **Bucket**：存储桶名称
 - **Region**：地域（如 `us-east-1`、`oss-cn-hangzhou`）
 - **Access Key ID**：非密钥，直接存配置文件
-- **Secret Access Key**：存系统钥匙串，配置文件不含此字段。输入框失焦即自动写入，写成功后字段下方显示「✓ 已写入系统钥匙串」
+- **Secret Access Key**：加密后存配置文件（配置文件中不含明文）。输入框失焦即自动加密保存，写成功后字段下方显示「✓ 已加密保存到配置文件」
 - **Public URL Template**：公网访问模板，支持 `{bucket}` / `{region}` / `{key}` 占位符
 - **Path Style**：是否使用 path-style URL（`endpoint/bucket/key`）而非 virtual-hosted（`bucket.endpoint/key`）
 
 ### 凭据安全
 
-- Secret Access Key 和敏感 HTTP Header 值通过 `keyring` crate 存入系统钥匙串
+- Secret Access Key 和敏感 HTTP Header 值经 AES-256-GCM 加密后存入配置文件（`enc:v1:` 前缀），密钥由本机用户目录派生
   - macOS → Keychain
   - Windows → Credential Manager
   - Linux → Secret Service (libsecret)
 - 配置文件 `~/.md-writer/imagebed-config.json` 仅含非敏感字段
-- 删除 Provider 时自动清理对应钥匙串条目
-- 钥匙串不可用（锁定/拒绝授权）时写入会回退存配置文件，面板显示「⚠ 系统钥匙串不可用，已回退存入本地配置文件（原因）」，功能不中断但安全性降级
+- 删除 Provider 时其加密凭据一并移除
+- 加密保存失败时面板显示「⚠ 凭据加密保存失败，暂以明文保留（原因）」，功能不中断
 - 重新打开设置面板会提示「✓ 已保存过密钥」，无需重复输入；只有要更换密钥时才需要重新填写
 
 ## 自定义 HTTP 图床
@@ -57,7 +57,7 @@ MD Writer 支持将图片上传到远程图床，替代默认的本地 `.images/
 - **File Field**：multipart 表单中文件字段的名称（默认 `file`）
 - **Body Format**：`multipart`（multipart/form-data）或 `raw`（原始字节）
 - **URL JSON Path**：从 JSON 响应中提取图片 URL 的路径（如 `data.url`），留空则取响应正文
-- **Sensitive Header Keys**：需要存钥匙串的 Header 名列表（如 `authorization`），值从钥匙串读取后附加到请求
+- **Sensitive Header Keys**：需要加密保存的 Header 名列表（如 `authorization`），值解密后附加到请求
 
 ### HTTP 响应格式
 

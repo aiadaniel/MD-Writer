@@ -71,7 +71,7 @@ function deleteProvider(id: string) {
   store.removeProvider(id);
 }
 
-/** 删除前确认：删除会同时清掉该 Provider 的钥匙串凭据，不可恢复。 */
+/** 删除前确认：删除会同时清掉该 Provider 的加密凭据，不可恢复。 */
 async function handleDeleteProvider(id: string) {
   const provider = store.providerById(id);
   const name = provider?.name ?? id;
@@ -119,22 +119,22 @@ const credentialHint = computed(() => {
       ? '尚未写入——点「保存配置」或让输入框失焦即可写入'
       : '';
   }
-  if (status.stored === 'keychain') {
-    return '✓ 已写入系统钥匙串';
+  if (status.stored === 'encrypted') {
+    return '✓ 已加密保存到配置文件';
   }
   if (status.stored === 'saved') {
-    return '✓ 已保存过密钥（钥匙串或本地配置）；如需更换请重新输入';
+    return '✓ 已保存过密钥（本地加密配置）；如需更换请重新输入';
   }
-  return `⚠ 系统钥匙串不可用，已回退存入本地配置文件${status.error ? `（${status.error}）` : ''}`;
+  return `⚠ 凭据加密保存失败，暂以明文保留${status.error ? `（${status.error}）` : ''}`;
 });
 
 const credentialHintClass = computed(() => {
   const provider = selectedProvider.value;
   const status = provider ? store.credentialStatusOf(provider.id) : null;
-  return status?.stored === 'config' ? 'warn' : '';
+  return status?.stored === 'plain' ? 'warn' : '';
 });
 
-/** 输入框失焦时先把配置落盘，再把密钥写入钥匙串，避免密钥只存在于内存里。 */
+/** 输入框失焦时先把配置落盘，再把密钥加密写入配置文件，避免密钥只存在于内存里。 */
 async function persistSecret(providerId: string) {
   const provider = store.providerById(providerId);
   if (!provider || provider.kind !== 's3') return;
@@ -164,7 +164,7 @@ async function handleTestUpload() {
     if (drafted) {
       store.updateProviderS3(providerId, { secretAccessKey: drafted });
     }
-    // 先保存配置（内含凭据写入钥匙串），让 Rust 端能读到最新 Provider + 凭据
+    // 先保存配置（内含凭据加密落盘），让 Rust 端能读到最新 Provider + 凭据
     await store.save();
     const { imagebedTestUpload } = await import('../../services/tauri/imagebed');
     const result = await imagebedTestUpload(providerId);
@@ -436,7 +436,7 @@ function updateGlobal(patch: Partial<typeof global.value>) {
             @input="(e) => updateSecret(selectedProvider!.id, inputValue(e))"
             @change="() => persistSecret(selectedProvider!.id)"
             class="imagebed-input"
-            placeholder="存系统钥匙串"
+            placeholder="加密保存到配置文件"
           />
           <span v-if="credentialHint" class="imagebed-hint" :class="credentialHintClass">
             {{ credentialHint }}
@@ -519,7 +519,7 @@ function updateGlobal(patch: Partial<typeof global.value>) {
             class="imagebed-input"
             placeholder="authorization"
           />
-          <span class="imagebed-hint">值存系统钥匙串</span>
+          <span class="imagebed-hint">值加密保存到配置文件</span>
         </div>
       </template>
 

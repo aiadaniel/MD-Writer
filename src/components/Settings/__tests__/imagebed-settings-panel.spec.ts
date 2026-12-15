@@ -90,7 +90,7 @@ describe('图床设置面板：密钥链路', () => {
       return copy;
     });
     mocks.imagebedSaveCredential.mockImplementation(
-      async (_providerId: string, key: string) => ({ key, stored: 'keychain', error: null }),
+      async (_providerId: string, key: string) => ({ key, stored: 'encrypted', error: null }),
     );
     mocks.imagebedTestUpload.mockResolvedValue({ ok: true, url: 'https://example.com/a.png' });
   });
@@ -106,7 +106,7 @@ describe('图床设置面板：密钥链路', () => {
     expect(store.config.providers[0]?.s3.secretAccessKey).toBe('TOP-SECRET');
   });
 
-  it('失焦时自动写入钥匙串，并显示成功提示', async () => {
+  it('失焦时自动加密保存到配置文件，并显示成功提示', async () => {
     const { el, store } = mountPanel();
     await nextTick();
     await selectProvider(el);
@@ -121,8 +121,8 @@ describe('图床设置面板：密钥链路', () => {
       'secretAccessKey',
       'TOP-SECRET',
     );
-    expect(store.credentialStatusOf('minio-1')?.stored).toBe('keychain');
-    expect(el.textContent).toContain('已写入系统钥匙串');
+    expect(store.credentialStatusOf('minio-1')?.stored).toBe('encrypted');
+    expect(el.textContent).toContain('已加密保存到配置文件');
   });
 
   it('点「测试上传」会先保存配置并携带密钥', async () => {

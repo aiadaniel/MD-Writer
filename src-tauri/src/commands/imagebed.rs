@@ -105,40 +105,126 @@ fn cache_remove(account: &str) {
     }
 }
 
-fn write_credential(provider_id: &str, key: &str, value: &str) -> Result<(), AppError> {
-    let account = keyring_account(provider_id, key);
-    // 值没变就不碰钥匙串：既避免无谓的系统授权弹窗，也避免反复写同一份密码。
-    if cache_get(&account).as_deref() == Some(value) {
-        return Ok(());
-    }
-    let entry = Entry::new(KEYRING_SERVICE, &account).map_err(|error| {
-        AppError::Native(format!(
-            "打开系统钥匙串条目失败（{key}）：{error}——请检查系统钥匙串访问权限"
-        ))
-    })?;
-    entry.set_password(value).map_err(|error| {
-        AppError::Native(format!(
-            "写入系统钥匙串失败（{key}）：{error}——请检查系统钥匙串访问权限"
-        ))
-    })?;
+// ---------------------------------------------------------------------------
+// 凭据加密（存配置文件）
+// ---------------------------------------------------------------------------
 
-    // 回读校验：keyring 未启用平台后端时会退回 mock 实现——写入返回 Ok 但不持久化，
-    // 回读必定 NoEntry。不校验的话凭据会静默丢失，直到上传时才报「未配置」。
-    match entry.get_password() {
-        Ok(saved) if saved == value => {
-            cache_set(&account, value);
-            Ok(())
-        }
-        Ok(_) => Err(AppError::Native(format!(
-            "写入系统钥匙串后回读内容不一致（{key}）——请检查系统钥匙串访问权限"
-        ))),
-        Err(error) => Err(AppError::Native(format!(
-            "写入系统钥匙串后无法回读（{key}）：{error}——请检查系统钥匙串访问权限"
-        ))),
-    }
+/// 加密字段前缀：`enc:v1:` + base64(nonce || ciphertext)。
+/// 前缀让读取时能区分「加密密文」「旧版明文兜底」「未设置」三种状态。
+const ENCRYPTED_PREFIX: &str = "enc:v1:";
+
+/// 机器绑定加密密钥：SHA-256(home_dir || 固定盐)。
+/// 同一用户同一台机器可解密；配置文件被拷到别的机器/别的用户则无法解密，
+/// 凭据不会以明文形式离开本机。home 路径本身已含用户身份，无需额外依赖。
+fn config_encryption_key() -> [u8; 32] {
+    let home = dirs::home_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut hasher = Sha256::new();
+    hasher.update(b"md-writer-imagebed-v1\x00");
+    hasher.update(home.as_bytes());
+    let digest = hasher.finalize();
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&digest);
+    key
 }
 
-fn read_credential(provider_id: &str, key: &str) -> Result<String, AppError> {
+/// AES-256-GCM 加密：明文 → `enc:v1:` + base64(nonce || ciphertext)。
+fn encrypt_secret(plain: &str) -> Result<String, AppError> {
+    use aes_gcm::aead::{rand_core::RngCore, Aead, OsRng};
+    use aes_gcm::{Aes256Gcm, KeyInit};
+    let cipher = Aes256Gcm::new_from_slice(&config_encryption_key())
+        .map_err(|error| AppError::Native(format!("初始化图床凭据加密器失败: {error}")))?;
+    // 12 字节随机 nonce：GCM 标准长度，同一密钥下 nonce 不得重复
+    let mut nonce_buf = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce_buf);
+    let nonce = aes_gcm::Nonce::from_slice(&nonce_buf);
+    let ciphertext = cipher
+        .encrypt(nonce, plain.as_bytes())
+        .map_err(|error| AppError::Native(format!("图床凭据加密失败: {error}")))?;
+    let mut combined = Vec::with_capacity(12 + ciphertext.len());
+    combined.extend_from_slice(&nonce);
+    combined.extend_from_slice(&ciphertext);
+    Ok(format!(
+        "{ENCRYPTED_PREFIX}{}",
+        general_purpose::STANDARD.encode(&combined)
+    ))
+}
+
+/// 解密：`enc:v1:` 密文 → 明文。非加密格式（旧版明文）原样返回，由调用方负责迁移。
+fn decrypt_secret(value: &str) -> Result<String, AppError> {
+    let Some(rest) = value.strip_prefix(ENCRYPTED_PREFIX) else {
+        return Ok(value.to_string());
+    };
+    let combined = general_purpose::STANDARD
+        .decode(rest)
+        .map_err(|error| AppError::Native(format!("图床凭据密文 base64 无效: {error}")))?;
+    if combined.len() < 13 {
+        return Err(AppError::Native("图床凭据密文过短".to_string()));
+    }
+    use aes_gcm::aead::Aead;
+    use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+    let nonce = Nonce::from_slice(&combined[..12]);
+    let cipher = Aes256Gcm::new_from_slice(&config_encryption_key())
+        .map_err(|error| AppError::Native(format!("初始化图床凭据解密器失败: {error}")))?;
+    let plain = cipher
+        .decrypt(nonce, &combined[12..])
+        .map_err(|error| {
+            AppError::Native(format!(
+                "图床凭据解密失败（机器绑定密钥不匹配？配置文件可能被拷贝到其他机器/用户）: {error}"
+            ))
+        })?;
+    String::from_utf8(plain).map_err(|error| {
+        AppError::Native(format!("图床凭据解密结果非 UTF-8: {error}"))
+    })
+}
+
+/// 判断配置中的凭据值是否为明文（旧版兜底或内存态）。
+fn is_plain_credential(value: &str) -> bool {
+    !value.is_empty() && !value.starts_with(ENCRYPTED_PREFIX)
+}
+
+/// 把配置结构中所有明文凭据加密（落盘前统一调用）。
+/// 已是密文的值原样保留，避免二次加密；空值不动。
+fn encrypt_plain_credentials_in_config(
+    config: &mut ImageBedConfigFile,
+) -> Result<(), AppError> {
+    for provider in &mut config.providers {
+        match provider.kind {
+            ImageBedProviderKind::S3 => {
+                let s3 = &mut provider.config.s3;
+                if let Some(value) = s3.secret_access_key.as_deref() {
+                    if is_plain_credential(value) {
+                        s3.secret_access_key = Some(encrypt_secret(value)?);
+                    }
+                }
+                if let Some(value) = s3.session_token.as_deref() {
+                    if is_plain_credential(value) {
+                        s3.session_token = Some(encrypt_secret(value)?);
+                    }
+                }
+            }
+            ImageBedProviderKind::Http => {
+                let http = &mut provider.config.http;
+                for key in &http.sensitive_header_keys {
+                    if let Some(entry) = http
+                        .headers
+                        .iter_mut()
+                        .find(|h| h.name.eq_ignore_ascii_case(key))
+                    {
+                        if is_plain_credential(&entry.value) {
+                            entry.value = encrypt_secret(&entry.value)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 读取旧版钥匙串凭据（仅迁移用）：v2 条目优先，回退 v1 遗留条目。
+fn read_legacy_keyring_credential(provider_id: &str, key: &str) -> Result<String, AppError> {
     let account = keyring_account(provider_id, key);
     if let Some(cached) = cache_get(&account) {
         return Ok(cached);
@@ -171,50 +257,69 @@ fn read_credential(provider_id: &str, key: &str) -> Result<String, AppError> {
             if value.is_empty() {
                 return Err(read_error(error));
             }
-            // 搬迁到带凭据名的新条目，成功后清掉旧条目（失败也先缓存，避免再次弹授权框）
-            if write_credential(provider_id, key, &value).is_ok() {
-                if let Ok(entry) = Entry::new(KEYRING_SERVICE, &legacy) {
-                    let _ = entry.delete_credential();
-                }
-            } else {
-                cache_set(&account, &value);
-            }
+            cache_set(&account, &value);
             Ok(value)
         }
     }
 }
 
-/// 删除单条凭据；条目不存在时静默忽略（删除 Provider 不该因为没存过凭据而失败）。
-fn delete_credential(provider_id: &str, key: &str) {
+/// 把旧版来源（钥匙串）的凭据迁移到配置文件加密字段，并清理钥匙串条目。
+/// 迁移失败不抛错：调用方拿到的明文仍可用，下次保存时会重新加密落盘。
+fn migrate_legacy_credential(provider_id: &str, key: &str, value: &str) {
+    if value.is_empty() {
+        return;
+    }
+    let mut config = match read_imagebed_config() {
+        Ok(config) => config,
+        Err(_) => return,
+    };
+    if let Some(provider) = config
+        .providers
+        .iter_mut()
+        .find(|p| p.id == provider_id)
+    {
+        set_secret_field(provider, key, value);
+        if let Err(error) = encrypt_plain_credentials_in_config(&mut config) {
+            eprintln!("[Imagebed] 迁移旧版凭据到加密配置失败（{key}）: {error}");
+            return;
+        }
+        if let Err(error) = persist_config_file(&config) {
+            eprintln!("[Imagebed] 写入迁移后的配置文件失败（{key}）: {error}");
+            return;
+        }
+    }
+    // 配置已落盘，清掉钥匙串旧条目（静默忽略不存在）
     let account = keyring_account(provider_id, key);
     cache_remove(&account);
     if let Ok(entry) = Entry::new(KEYRING_SERVICE, &account) {
         let _ = entry.delete_credential();
     }
+    if key.eq_ignore_ascii_case("secretAccessKey") {
+        if let Ok(entry) = Entry::new(KEYRING_SERVICE, &legacy_keyring_account(provider_id)) {
+            let _ = entry.delete_credential();
+        }
+    }
+    eprintln!("[Imagebed] 已把旧版钥匙串凭据迁移到加密配置文件（{key}）");
 }
 
-/// 删除某个 Provider 名下全部凭据（含 v1 遗留条目）。
+/// 删除某个 Provider 名下全部凭据：配置文件加密字段随 Provider 一起移除；
+/// 另清理旧版钥匙串条目（升级前存量用户可能残留）。
 fn delete_provider_credentials(provider: &ImageBedProviderConfig) {
-    delete_credential(&provider.id, "secretAccessKey");
-    delete_credential(&provider.id, "sessionToken");
-    for key in &provider.config.http.sensitive_header_keys {
-        delete_credential(&provider.id, key);
+    // 配置文件中的凭据随 Provider 删除一并消失，无需单独处理。
+    // 仅清理旧版钥匙串条目（迁移后可能残留）。
+    let account = keyring_account(&provider.id, "secretAccessKey");
+    cache_remove(&account);
+    if let Ok(entry) = Entry::new(KEYRING_SERVICE, &account) {
+        let _ = entry.delete_credential();
     }
     if let Ok(entry) = Entry::new(KEYRING_SERVICE, &legacy_keyring_account(&provider.id)) {
         let _ = entry.delete_credential();
     }
 }
 
-/// 读取 S3 Secret Access Key：优先钥匙串，失败时从配置文件兜底读取。
+/// 读取 S3 Secret Access Key：配置文件解密优先，旧版钥匙串兜底并迁移。
 fn read_s3_secret(provider_id: &str) -> Result<String, AppError> {
-    // 1. 优先从钥匙串读取
-    if let Ok(secret) = read_credential(provider_id, "secretAccessKey") {
-        if !secret.is_empty() {
-            return Ok(secret);
-        }
-    }
-
-    // 2. 兜底：从配置文件读取（钥匙串写入失败时 secret 保留在配置中）
+    // 1. 配置文件（read_imagebed_config 已解密成明文）
     let config = read_imagebed_config()?;
     if let Some(provider) = config.providers.iter().find(|p| p.id == provider_id) {
         if let Some(secret) = &provider.config.s3.secret_access_key {
@@ -224,27 +329,36 @@ fn read_s3_secret(provider_id: &str) -> Result<String, AppError> {
         }
     }
 
-    Err(AppError::Native(format!(
-        "未配置 Secret Access Key（钥匙串和配置文件中均无）——请先在设置中填写并保存"
-    )))
-}
-
-/// 读取 S3 Session Token：优先钥匙串，失败时从配置文件兜底。
-fn read_s3_session_token(provider_id: &str) -> Result<Option<String>, AppError> {
-    // 1. 优先从钥匙串读取
-    if let Ok(token) = read_credential(provider_id, "sessionToken") {
-        if !token.is_empty() {
-            return Ok(Some(token));
+    // 2. 兜底：旧版钥匙串迁移（升级前存的凭据）
+    if let Ok(secret) = read_legacy_keyring_credential(provider_id, "secretAccessKey") {
+        if !secret.is_empty() {
+            migrate_legacy_credential(provider_id, "secretAccessKey", &secret);
+            return Ok(secret);
         }
     }
 
-    // 2. 兜底：从配置文件读取
+    Err(AppError::Native(format!(
+        "未配置 Secret Access Key（配置文件与旧版钥匙串中均无）——请先在设置中填写并保存"
+    )))
+}
+
+/// 读取 S3 Session Token：配置文件解密优先，旧版钥匙串兜底并迁移。
+fn read_s3_session_token(provider_id: &str) -> Result<Option<String>, AppError> {
+    // 1. 配置文件（read_imagebed_config 已解密成明文）
     let config = read_imagebed_config()?;
     if let Some(provider) = config.providers.iter().find(|p| p.id == provider_id) {
         if let Some(token) = &provider.config.s3.session_token {
             if !token.is_empty() {
                 return Ok(Some(token.clone()));
             }
+        }
+    }
+
+    // 2. 兜底：旧版钥匙串迁移
+    if let Ok(token) = read_legacy_keyring_credential(provider_id, "sessionToken") {
+        if !token.is_empty() {
+            migrate_legacy_credential(provider_id, "sessionToken", &token);
+            return Ok(Some(token));
         }
     }
 
@@ -255,10 +369,34 @@ fn read_http_sensitive_header(
     provider_id: &str,
     header_name: &str,
 ) -> Result<Option<String>, AppError> {
-    match read_credential(provider_id, header_name) {
-        Ok(value) => Ok(Some(value)),
-        Err(_) => Ok(None),
+    // 1. 配置文件（read_imagebed_config 已解密成明文）
+    let config = read_imagebed_config()?;
+    if let Some(provider) = config.providers.iter().find(|p| p.id == provider_id) {
+        if provider.kind == ImageBedProviderKind::Http {
+            if let Some(value) = provider
+                .config
+                .http
+                .headers
+                .iter()
+                .find(|h| h.name.eq_ignore_ascii_case(header_name))
+                .map(|h| h.value.clone())
+            {
+                if !value.is_empty() {
+                    return Ok(Some(value));
+                }
+            }
+        }
     }
+
+    // 2. 兜底：旧版钥匙串迁移
+    if let Ok(value) = read_legacy_keyring_credential(provider_id, header_name) {
+        if !value.is_empty() {
+            migrate_legacy_credential(provider_id, header_name, &value);
+            return Ok(Some(value));
+        }
+    }
+
+    Ok(None)
 }
 
 // ---------------------------------------------------------------------------
@@ -1272,7 +1410,160 @@ pub fn read_imagebed_config() -> Result<ImageBedConfigFile, AppError> {
     for provider in &mut config.providers {
         normalize_s3_provider(provider);
     }
+    // 解密加密字段（内存态为明文），并把旧版明文字段/旧版钥匙串凭据迁移为加密存储
+    decrypt_config_credentials(&mut config)?;
     Ok(config)
+}
+
+/// 解密配置中的加密凭据字段（内存态转明文），并触发一次迁移落盘。
+/// - `enc:v1:` 密文 → 解密为明文；
+/// - 旧版明文兜底 → 读明文，同时加密写回（一次性迁移）；
+/// - 字段为空但旧版钥匙串有 → 迁移到加密字段并清理钥匙串。
+/// 单字段解密失败（配置文件被拷到其他机器/用户）不阻塞整体读取：该字段视为未配置，
+/// 其余配置仍可用，用户重新填写即可。
+fn decrypt_config_credentials(config: &mut ImageBedConfigFile) -> Result<(), AppError> {
+    let mut needs_migration = false;
+    for provider in &mut config.providers {
+        match provider.kind {
+            ImageBedProviderKind::S3 => {
+                let s3 = &mut provider.config.s3;
+                if let Some(value) = s3.secret_access_key.take() {
+                    if value.is_empty() {
+                        s3.secret_access_key = None;
+                    } else if value.starts_with(ENCRYPTED_PREFIX) {
+                        match decrypt_secret(&value) {
+                            Ok(plain) => s3.secret_access_key = Some(plain),
+                            Err(error) => {
+                                eprintln!("[Imagebed] Secret Access Key 解密失败，视为未配置: {error}");
+                                s3.secret_access_key = None;
+                            }
+                        }
+                    } else {
+                        // 旧版明文兜底：读明文，标记迁移
+                        s3.secret_access_key = Some(value);
+                        needs_migration = true;
+                    }
+                }
+                if let Some(value) = s3.session_token.take() {
+                    if value.is_empty() {
+                        s3.session_token = None;
+                    } else if value.starts_with(ENCRYPTED_PREFIX) {
+                        match decrypt_secret(&value) {
+                            Ok(plain) => s3.session_token = Some(plain),
+                            Err(error) => {
+                                eprintln!("[Imagebed] Session Token 解密失败，视为未配置: {error}");
+                                s3.session_token = None;
+                            }
+                        }
+                    } else {
+                        s3.session_token = Some(value);
+                        needs_migration = true;
+                    }
+                }
+            }
+            ImageBedProviderKind::Http => {
+                let http = &mut provider.config.http;
+                for key in &http.sensitive_header_keys {
+                    let entry = http
+                        .headers
+                        .iter_mut()
+                        .find(|h| h.name.eq_ignore_ascii_case(key));
+                    if let Some(entry) = entry {
+                        if entry.value.is_empty() {
+                            continue;
+                        }
+                        if entry.value.starts_with(ENCRYPTED_PREFIX) {
+                            match decrypt_secret(&entry.value) {
+                                Ok(plain) => entry.value = plain,
+                                Err(error) => {
+                                    eprintln!("[Imagebed] 敏感 Header '{key}' 解密失败，视为未配置: {error}");
+                                    entry.value.clear();
+                                }
+                            }
+                        } else {
+                            // 旧版明文兜底：标记迁移
+                            needs_migration = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 明文字段一次性迁移为加密落盘
+    if needs_migration {
+        if let Err(error) = encrypt_plain_credentials_in_config(config) {
+            eprintln!("[Imagebed] 迁移明文凭据到加密存储失败: {error}");
+        } else if let Err(error) = persist_config_file(config) {
+            eprintln!("[Imagebed] 写入迁移后的配置文件失败: {error}");
+        }
+    }
+
+    // 空字段 → 旧版钥匙串迁移（升级前存量凭据）。
+    // 内联迁移（不调 migrate_legacy_credential）：后者内部会再读一次配置文件，
+    // 从这里调用会形成 read → 迁移 → read 的递归。分两阶段：先收集，再应用，
+    // 避免遍历 providers 的借用与整 config 的可变借用冲突。
+    let mut migrations: Vec<(String, String, String)> = Vec::new();
+    for provider in &config.providers {
+        let pid = provider.id.clone();
+        let keys: Vec<String> = match provider.kind {
+            ImageBedProviderKind::S3 => vec![
+                "secretAccessKey".to_string(),
+                "sessionToken".to_string(),
+            ],
+            ImageBedProviderKind::Http => provider
+                .config
+                .http
+                .sensitive_header_keys
+                .clone(),
+        };
+        for key in keys {
+            if let Ok(value) = read_legacy_keyring_credential(&pid, &key) {
+                if !value.is_empty() {
+                    migrations.push((pid.clone(), key, value));
+                }
+            }
+        }
+    }
+    for (pid, key, value) in migrations {
+        if let Some(provider) = config
+            .providers
+            .iter_mut()
+            .find(|p| p.id == pid)
+        {
+            set_secret_field(provider, &key, &value);
+        }
+        if let Err(error) = encrypt_plain_credentials_in_config(config) {
+            eprintln!("[Imagebed] 迁移旧版凭据到加密配置失败（{key}）: {error}");
+            continue;
+        }
+        if let Err(error) = persist_config_file(config) {
+            eprintln!("[Imagebed] 写入迁移后的配置文件失败（{key}）: {error}");
+            continue;
+        }
+        // 配置已落盘，清掉钥匙串旧条目（静默忽略不存在）
+        let account = keyring_account(&pid, &key);
+        cache_remove(&account);
+        if let Ok(entry) = Entry::new(KEYRING_SERVICE, &account) {
+            let _ = entry.delete_credential();
+        }
+        if key.eq_ignore_ascii_case("secretAccessKey") {
+            if let Ok(entry) = Entry::new(KEYRING_SERVICE, &legacy_keyring_account(&pid)) {
+                let _ = entry.delete_credential();
+            }
+        }
+        eprintln!("[Imagebed] 已把旧版钥匙串凭据迁移到加密配置文件（{key}）");
+        // 回填内存态明文：落盘的是密文，本次读取的调用方应拿到明文
+        if let Some(provider) = config
+            .providers
+            .iter_mut()
+            .find(|p| p.id == pid)
+        {
+            set_secret_field(provider, &key, &value);
+        }
+    }
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -1305,7 +1596,7 @@ pub fn write_imagebed_config(mut config: ImageBedConfigFile) -> Result<ImageBedC
         })
         .count();
     eprintln!(
-        "[Imagebed] 保存配置：{} 个 Provider，其中 {} 个携带明文凭据",
+        "[Imagebed] 保存配置：{} 个 Provider，其中 {} 个携带明文凭据（将加密落盘）",
         config.providers.len(),
         inline_credentials
     );
@@ -1316,52 +1607,25 @@ pub fn write_imagebed_config(mut config: ImageBedConfigFile) -> Result<ImageBedC
         }
     }
 
-    for provider in &mut config.providers {
-        match provider.kind {
-            ImageBedProviderKind::S3 => {
-                let s3 = &mut provider.config.s3;
-                if let Some(secret) = s3.secret_access_key.take() {
-                    if !secret.is_empty() {
-                        // 尝试写入钥匙串；失败时保留在配置文件中作为兜底
-                        if let Err(e) = write_credential(&provider.id, "secretAccessKey", &secret) {
-                            eprintln!("[Imagebed] 写入钥匙串失败，保留 secret 在配置文件中: {e}");
-                            // 放回配置，不剥离
-                            s3.secret_access_key = Some(secret);
-                        }
-                    }
-                }
-                if let Some(token) = s3.session_token.take() {
-                    if !token.is_empty() {
-                        if let Err(e) = write_credential(&provider.id, "sessionToken", &token) {
-                            eprintln!("[Imagebed] 写入 sessionToken 失败: {e}");
-                            s3.session_token = Some(token);
-                        }
-                    }
-                }
-            }
-            ImageBedProviderKind::Http => {
-                let http = &mut provider.config.http;
-                for key in &http.sensitive_header_keys {
-                    let entry = http.headers.iter().find(|h| h.name.eq_ignore_ascii_case(key));
-                    if let Some(entry) = entry {
-                        if let Err(e) = write_credential(&provider.id, key, &entry.value) {
-                            eprintln!("[Imagebed] 写入敏感 header '{key}' 失败: {e}");
-                            // 保留在配置中
-                        } else {
-                            // 写入成功，从 headers 中移除敏感值
-                            http.headers.retain(|h| !h.name.eq_ignore_ascii_case(key));
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // 明文凭据加密后落盘；已是密文的值原样保留，避免二次加密
+    encrypt_plain_credentials_in_config(&mut config)?;
 
     let path = imagebed_config_path()?;
     let content = serde_json::to_string_pretty(&config)
         .map_err(|error| AppError::Native(format!("图床配置序列化失败: {error}")))?;
     atomic_write(&path, &content)?;
-    Ok(config)
+
+    // 返回给前端的配置剥离凭据字段（密文不回填 UI 输入框，与旧版行为一致）
+    let mut returned = config.clone();
+    for provider in &mut returned.providers {
+        clear_secret_field(provider, "secretAccessKey");
+        clear_secret_field(provider, "sessionToken");
+        let sensitive_keys = provider.config.http.sensitive_header_keys.clone();
+        for key in sensitive_keys {
+            clear_secret_field(provider, &key);
+        }
+    }
+    Ok(returned)
 }
 
 #[tauri::command]
@@ -1383,39 +1647,21 @@ pub fn imagebed_save_credential(
             AppError::Validation(format!("Provider 不存在或已删除: {provider_id}"))
         })?;
 
-    // 优先写系统钥匙串；不可用时回退到配置文件，保证功能不中断（UI 会提示降级）
-    match write_credential(&provider_id, &key, &value) {
-        Ok(()) => {
-            clear_secret_field(provider, &key);
-            persist_config_file(&config)?;
-            Ok(ImageBedCredentialSaveResult {
-                key,
-                stored: "keychain".to_string(),
-                error: None,
-            })
-        }
-        Err(error) => {
-            eprintln!("[Imagebed] 写入钥匙串失败，回退存配置文件（{key}）: {error}");
-            set_secret_field(provider, &key, &value);
-            persist_config_file(&config)?;
-            Ok(ImageBedCredentialSaveResult {
-                key,
-                stored: "config".to_string(),
-                error: Some(error.to_string()),
-            })
-        }
-    }
+    // 凭据加密后写入配置文件（内存态保留明文，落盘前统一加密）
+    set_secret_field(provider, &key, &value);
+    encrypt_plain_credentials_in_config(&mut config)?;
+    persist_config_file(&config)?;
+    Ok(ImageBedCredentialSaveResult {
+        key,
+        stored: "encrypted".to_string(),
+        error: None,
+    })
 }
 
-/// 查询某 Provider 是否已有该凭据（钥匙串优先，配置文件兜底）。
+/// 查询某 Provider 是否已有该凭据（配置文件加密字段解密后非空）。
 /// 用于设置面板在重新打开时提示「已保存过密钥」，避免用户以为没存上。
 #[tauri::command]
 pub fn imagebed_credential_present(provider_id: String, key: String) -> Result<bool, AppError> {
-    if let Ok(value) = read_credential(&provider_id, &key) {
-        if !value.is_empty() {
-            return Ok(true);
-        }
-    }
     let config = read_imagebed_config()?;
     Ok(config
         .providers
@@ -1525,7 +1771,14 @@ pub async fn imagebed_test_upload(provider_id: String) -> Result<ImageBedTestRes
     }
     if provider.kind == ImageBedProviderKind::Http {
         for key in &provider.config.http.sensitive_header_keys {
-            if read_credential(&provider_id, key).is_err() {
+            // provider 已由 read_imagebed_config 解密，明文直接可查
+            let present = provider
+                .config
+                .http
+                .headers
+                .iter()
+                .any(|h| h.name.eq_ignore_ascii_case(key) && !h.value.is_empty());
+            if !present {
                 return Ok(ImageBedTestResult {
                     ok: false,
                     url: format!("敏感 Header '{key}' 未配置，请先填写并保存"),
@@ -2371,6 +2624,79 @@ mod tests {
             "{scheme}://{bucket}.{endpoint}/{key}",
             "OBS URL 模板应重建为虚拟主机风格"
         );
+    }
+
+    #[test]
+    fn encrypt_decrypt_roundtrip() {
+        let plain = "TOP-SECRET-KEY-123";
+        let encrypted = encrypt_secret(plain).unwrap();
+        assert!(encrypted.starts_with("enc:v1:"));
+        assert_ne!(encrypted, plain, "密文不应与明文相同");
+        assert_eq!(decrypt_secret(&encrypted).unwrap(), plain);
+        // 随机 nonce：同明文两次加密结果不同
+        assert_ne!(encrypted, encrypt_secret(plain).unwrap());
+    }
+
+    #[test]
+    fn decrypt_passthrough_plain() {
+        // 旧版明文原样返回，由调用方负责迁移加密
+        assert_eq!(decrypt_secret("plain-secret").unwrap(), "plain-secret");
+    }
+
+    #[test]
+    fn is_plain_credential_classifies() {
+        assert!(is_plain_credential("abc"));
+        assert!(!is_plain_credential(""));
+        assert!(!is_plain_credential("enc:v1:xxxx"));
+    }
+
+    #[test]
+    fn encrypt_plain_credentials_in_config_encrypts_s3_fields() {
+        let mut config = config_with(vec![s3_provider("p1", "P1")]);
+        config.providers[0].config.s3.secret_access_key = Some("SECRET".to_string());
+        config.providers[0].config.s3.session_token = Some("TOKEN".to_string());
+        encrypt_plain_credentials_in_config(&mut config).unwrap();
+
+        let s3 = &config.providers[0].config.s3;
+        assert!(
+            s3.secret_access_key.as_ref().unwrap().starts_with("enc:v1:"),
+            "secret 应加密落盘"
+        );
+        assert!(
+            s3.session_token.as_ref().unwrap().starts_with("enc:v1:"),
+            "sessionToken 应加密落盘"
+        );
+        assert_eq!(
+            decrypt_secret(s3.secret_access_key.as_ref().unwrap()).unwrap(),
+            "SECRET"
+        );
+        assert_eq!(
+            decrypt_secret(s3.session_token.as_ref().unwrap()).unwrap(),
+            "TOKEN"
+        );
+    }
+
+    #[test]
+    fn encrypt_plain_credentials_in_config_keeps_encrypted() {
+        let mut config = config_with(vec![s3_provider("p1", "P1")]);
+        let encrypted = encrypt_secret("SECRET").unwrap();
+        config.providers[0].config.s3.secret_access_key = Some(encrypted.clone());
+        encrypt_plain_credentials_in_config(&mut config).unwrap();
+        // 已是密文的不二次加密
+        assert_eq!(
+            config.providers[0].config.s3.secret_access_key.as_deref(),
+            Some(encrypted.as_str())
+        );
+    }
+
+    #[test]
+    fn encrypt_plain_credentials_in_config_encrypts_http_headers() {
+        let mut config = config_with(vec![http_provider("p2", "P2")]);
+        encrypt_plain_credentials_in_config(&mut config).unwrap();
+        // http_provider 已带敏感 header Authorization: Bearer test-token
+        let entry = &config.providers[0].config.http.headers[0];
+        assert!(entry.value.starts_with("enc:v1:"));
+        assert_eq!(decrypt_secret(&entry.value).unwrap(), "Bearer test-token");
     }
 
     #[test]

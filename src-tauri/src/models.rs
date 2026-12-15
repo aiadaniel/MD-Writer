@@ -733,9 +733,9 @@ pub struct ImageBedHttpProvider {
     pub upload_url: String,
     pub method: String,
     pub file_field: String,
-    /// 非敏感 header 直接存配置；敏感 header 值存钥匙串。
+    /// 非敏感 header 直接存配置；敏感 header 值加密后存配置文件。
     pub headers: Vec<ImageBedHeaderEntry>,
-    /// 敏感 header 的 key 名列表（值存钥匙串）。
+    /// 敏感 header 的 key 名列表（值加密存储）。
     pub sensitive_header_keys: Vec<String>,
     pub body_format: String,
     /// JSON 路径如 `data.url`，空表示取响应正文。
@@ -753,10 +753,10 @@ pub struct ImageBedS3Provider {
     pub region: String,
     /// 非密钥，直接存配置文件。
     pub access_key_id: String,
-    /// 存系统钥匙串，配置中只存 keyringAccount 标识。
+    /// AES-256-GCM 加密后存配置文件（`enc:v1:` 前缀），读取时解密。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret_access_key: Option<String>,
-    /// STS 临时凭据，同样存钥匙串。
+    /// STS 临时凭据，同样加密存储。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_token: Option<String>,
     pub path_style: bool,
@@ -899,7 +899,7 @@ pub struct ImageBedDeleteProviderResult {
 pub struct ImageBedCredentialSaveResult {
     /// 凭据键名，如 `secretAccessKey` / `authorization`。
     pub key: String,
-    /// 实际落点：`keychain`（系统钥匙串）或 `config`（配置文件兜底）。
+    /// 实际落点：`encrypted`（加密存配置文件）或 `saved`（查询得知已存在）。
     pub stored: String,
     /// 钥匙串写入失败时的原因（`stored == "config"` 时非空）。
     pub error: Option<String>,
