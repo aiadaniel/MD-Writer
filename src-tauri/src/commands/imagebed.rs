@@ -311,11 +311,11 @@ pub fn imagebed_presets() -> &'static [ImageBedPreset] {
                 scheme: "https".to_string(),
                 endpoint: "obs.{region}.myhuaweicloud.com".to_string(),
                 region: "cn-north-4".to_string(),
-                path_style: true,
+                path_style: false,
                 signing_service: "s3".to_string(),
                 payload_hash_mode: "unsigned".to_string(),
-                public_url_template: "https://{endpoint}/{bucket}/{key}".to_string(),
-                note: "OBS 仅支持 path-style；payload hash 必须 UNSIGNED-PAYLOAD；endpoint 不得带桶名".to_string(),
+                public_url_template: "https://{bucket}.{endpoint}/{key}".to_string(),
+                note: "OBS S3 兼容 API 要求虚拟主机风格（bucket 在 hostname）；payload hash 必须 UNSIGNED-PAYLOAD；endpoint 不得带桶名".to_string(),
             },
             ImageBedPreset {
                 preset_id: "r2-cloudflare".to_string(),
@@ -456,6 +456,27 @@ fn validate_imagebed_config(config: &ImageBedConfigFile) -> Result<(), AppError>
 /// 规范化 S3 Provider 的关键字段：预设字段被清空/丢失时补回默认值。
 /// 典型场景：配置里 `region` 为空时 SigV4 作用域会变成 `date//s3/aws4_request`，
 /// MinIO/OSS 直接返回 SignatureDoesNotMatch，且错误难以定位到 region 缺失。
+/// 从 OBS endpoint 提取 region（`obs.{region}.myhuaweicloud.com` → `{region}`）。
+/// OBS 的 CreateBucket 请求 LocationConstraint 必须与 endpoint 地域一致，
+/// 否则返回 IllegalLocationConstraintException；SigV4 签名的 credential scope
+/// 也必须用 endpoint 地域，否则 SignatureDoesNotMatch。
+fn obs_region_from_endpoint(endpoint: &str) -> Option<String> {
+    let endpoint = endpoint
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    // obs.{region}.myhuaweicloud.com → ["obs", "{region}", "myhuaweicloud", "com"]
+    let parts: Vec<&str> = endpoint.split('.').collect();
+    if parts.len() >= 4
+        && parts[0] == "obs"
+        && parts[parts.len() - 2] == "myhuaweicloud"
+        && parts[parts.len() - 1] == "com"
+    {
+        return Some(parts[1].to_string());
+    }
+    None
+}
+
 fn normalize_s3_provider(provider: &mut ImageBedProviderConfig) {
     if provider.kind != ImageBedProviderKind::S3 {
         return;
@@ -501,6 +522,21 @@ fn normalize_s3_provider(provider: &mut ImageBedProviderConfig) {
         s3.region = s3.region.trim().to_string();
     }
 
+    // OBS：region 必须与 endpoint 地域一致。用户改了 endpoint 但忘了改 region
+    // （或反之）时，从 endpoint 自动提取 region，避免 CreateBucket 的
+    // IllegalLocationConstraintException 和签名不匹配。
+    let is_obs = s3.preset_id.trim() == "obs-huawei"
+        || provider.preset_id.trim() == "obs-huawei";
+    if let Some(obs_region) = obs_region_from_endpoint(&s3.endpoint) {
+        s3.region = obs_region;
+    }
+
+    // OBS S3 兼容 API 要求虚拟主机风格（bucket 在 hostname），不支持 path-style。
+    // 用户旧配置里 pathStyle=true 会触发 VirtualHostDomainRequired，强制修正。
+    if is_obs {
+        s3.path_style = false;
+    }
+
     // 模板为空或被写成含空格的坏串（`https://{bucket} {region} {key}`）时重建，
     // 让配置文件和 UI 都恢复成可用的标准模板；含 {appId} 等未知占位符的保留原样。
     let template = s3.public_url_template.trim().to_string();
@@ -515,6 +551,9 @@ fn normalize_s3_provider(provider: &mut ImageBedProviderConfig) {
         } else {
             "{scheme}://{bucket}.{endpoint}/{key}".to_string()
         };
+    } else if is_obs {
+        // OBS 旧配置的模板是 path-style 形态，强制重建为虚拟主机风格。
+        s3.public_url_template = "{scheme}://{bucket}.{endpoint}/{key}".to_string();
     } else {
         s3.public_url_template = template;
     }
@@ -2072,6 +2111,74 @@ mod tests {
         let body = create_bucket_body("cn-hangzhou");
         assert!(body.contains("<LocationConstraint>cn-hangzhou</LocationConstraint>"));
         assert!(body.contains("CreateBucketConfiguration"));
+    }
+
+    #[test]
+    fn obs_region_from_endpoint_extracts_region() {
+        assert_eq!(
+            obs_region_from_endpoint("obs.cn-north-4.myhuaweicloud.com"),
+            Some("cn-north-4".to_string())
+        );
+        assert_eq!(
+            obs_region_from_endpoint("obs.cn-north-3.myhuaweicloud.com"),
+            Some("cn-north-3".to_string())
+        );
+        assert_eq!(
+            obs_region_from_endpoint("https://obs.cn-north-4.myhuaweicloud.com"),
+            Some("cn-north-4".to_string())
+        );
+        // 非 OBS endpoint 返回 None
+        assert_eq!(obs_region_from_endpoint("s3.us-east-1.amazonaws.com"), None);
+        assert_eq!(obs_region_from_endpoint("minio.local:9000"), None);
+        assert_eq!(obs_region_from_endpoint(""), None);
+    }
+
+    #[test]
+    fn normalize_s3_provider_obs_region_matches_endpoint() {
+        // 用户改了 endpoint 但 region 还是预设默认值 cn-north-4 → 应自动对齐
+        let mut provider = s3_provider("obs-1", "华为 OBS");
+        provider.preset_id = "obs-huawei".to_string();
+        {
+            let s3 = &mut provider.config.s3;
+            s3.preset_id = "obs-huawei".to_string();
+            s3.endpoint = "obs.cn-north-3.myhuaweicloud.com".to_string();
+            s3.region = "cn-north-4".to_string(); // 预设默认，与 endpoint 不一致
+        }
+
+        normalize_s3_provider(&mut provider);
+
+        assert_eq!(
+            provider.config.s3.region,
+            "cn-north-3",
+            "OBS region 应从 endpoint 自动提取，与 endpoint 地域一致"
+        );
+    }
+
+    #[test]
+    fn normalize_s3_provider_obs_forces_virtual_hosted_style() {
+        // 旧配置 pathStyle=true（path-style 时代保存的）应被强制修正为虚拟主机风格
+        let mut provider = s3_provider("obs-1", "华为 OBS");
+        provider.preset_id = "obs-huawei".to_string();
+        {
+            let s3 = &mut provider.config.s3;
+            s3.preset_id = "obs-huawei".to_string();
+            s3.endpoint = "obs.cn-east-3.myhuaweicloud.com".to_string();
+            s3.region = "cn-east-3".to_string();
+            s3.path_style = true; // 旧配置，path-style
+            s3.public_url_template = "https://{endpoint}/{bucket}/{key}".to_string();
+        }
+
+        normalize_s3_provider(&mut provider);
+
+        assert!(
+            !provider.config.s3.path_style,
+            "OBS 应强制虚拟主机风格，pathStyle=true 旧配置须被修正"
+        );
+        assert_eq!(
+            provider.config.s3.public_url_template,
+            "{scheme}://{bucket}.{endpoint}/{key}",
+            "OBS URL 模板应重建为虚拟主机风格"
+        );
     }
 
     #[test]
