@@ -6,8 +6,8 @@ import { invokeCommand, type TauriAppError } from './client';
  * 结构化错误统一由 client.ts 的 invokeCommand 映射（TauriAppError）。
  */
 
-/** 图床 Provider 类型。 */
-export type ImageBedProviderKind = 'http' | 's3';
+/** 图床 Provider 类型（HTTP 图床已移除，仅 S3）。 */
+export type ImageBedProviderKind = 's3';
 
 /** 图床全局配置。 */
 export interface ImageBedGlobalConfig {
@@ -20,23 +20,6 @@ export interface ImageBedGlobalConfig {
   quality: number;
   allowedMimeTypes: string[];
   convertToWebP: boolean;
-}
-
-/** HTTP 附加头。 */
-export interface ImageBedHeaderEntry {
-  name: string;
-  value: string;
-}
-
-/** HTTP 图床 Provider 配置。 */
-export interface ImageBedHttpProvider {
-  uploadUrl: string;
-  method: string;
-  fileField: string;
-  headers: ImageBedHeaderEntry[];
-  sensitiveHeaderKeys: string[];
-  bodyFormat: string;
-  urlJsonPath: string;
 }
 
 /** S3 图床 Provider 配置。 */
@@ -68,7 +51,6 @@ export interface ImageBedProviderConfig {
   name: string;
   kind: ImageBedProviderKind;
   enabled: boolean;
-  http: ImageBedHttpProvider;
   s3: ImageBedS3Provider;
 }
 

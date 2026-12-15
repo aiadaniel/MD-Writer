@@ -55,28 +55,11 @@ function mergeSavedConfig(
       const previous = localById.get(provider.id);
       if (!previous) return provider;
 
-      const next = {
-        ...provider,
-        s3: { ...provider.s3 },
-        http: { ...provider.http, headers: provider.http.headers.map((h) => ({ ...h })) },
-      };
-
-      if (provider.kind === 's3') {
-        const secret = previous.s3?.secretAccessKey || provider.s3?.secretAccessKey;
-        if (secret) next.s3.secretAccessKey = secret;
-        const token = previous.s3?.sessionToken || provider.s3?.sessionToken;
-        if (token) next.s3.sessionToken = token;
-        return next;
-      }
-
-      for (const key of provider.http.sensitiveHeaderKeys) {
-        const lower = key.toLowerCase();
-        const localEntry = previous.http?.headers.find((h) => h.name.toLowerCase() === lower);
-        const savedEntry = next.http.headers.find((h) => h.name.toLowerCase() === lower);
-        if (localEntry?.value && !savedEntry?.value) {
-          next.http.headers.push({ ...localEntry });
-        }
-      }
+      const next = { ...provider, s3: { ...provider.s3 } };
+      const secret = previous.s3?.secretAccessKey || provider.s3?.secretAccessKey;
+      if (secret) next.s3.secretAccessKey = secret;
+      const token = previous.s3?.sessionToken || provider.s3?.sessionToken;
+      if (token) next.s3.sessionToken = token;
       return next;
     }),
   };
@@ -194,25 +177,13 @@ export const useImagebedConfigStore = defineStore('imagebedConfig', {
     /** 把内存中的所有凭据逐条交给 Rust 端加密写入配置文件。 */
     async persistCredentials(): Promise<void> {
       for (const provider of this.config.providers) {
-        if (provider.kind === 's3') {
-          const secret = provider.s3?.secretAccessKey;
-          if (secret) {
-            await this.persistCredential(provider.id, 'secretAccessKey', secret);
-          }
-          const token = provider.s3?.sessionToken;
-          if (token) {
-            await this.persistCredential(provider.id, 'sessionToken', token);
-          }
-          continue;
+        const secret = provider.s3?.secretAccessKey;
+        if (secret) {
+          await this.persistCredential(provider.id, 'secretAccessKey', secret);
         }
-        const sensitiveKeys = provider.http?.sensitiveHeaderKeys ?? [];
-        for (const key of sensitiveKeys) {
-          const entry = provider.http.headers.find(
-            (header) => header.name.toLowerCase() === key.toLowerCase(),
-          );
-          if (entry?.value) {
-            await this.persistCredential(provider.id, key, entry.value);
-          }
+        const token = provider.s3?.sessionToken;
+        if (token) {
+          await this.persistCredential(provider.id, 'sessionToken', token);
         }
       }
     },
@@ -248,22 +219,12 @@ export const useImagebedConfigStore = defineStore('imagebedConfig', {
       if (!preset) {
         return;
       }
-      const isS3 = presetId !== '';
       this.config.providers.push({
         id,
         presetId,
         name: preset.displayName,
-        kind: isS3 ? 's3' : 'http',
+        kind: 's3',
         enabled: false,
-        http: {
-          uploadUrl: '',
-          method: 'POST',
-          fileField: 'file',
-          headers: [],
-          sensitiveHeaderKeys: ['authorization'],
-          bodyFormat: 'multipart',
-          urlJsonPath: 'data.url',
-        },
         s3: {
           presetId,
           scheme: preset.scheme,
@@ -284,13 +245,6 @@ export const useImagebedConfigStore = defineStore('imagebedConfig', {
       const provider = this.config.providers.find((p) => p.id === id);
       if (provider) {
         Object.assign(provider, patch);
-      }
-    },
-
-    updateProviderHttp(id: string, patch: Partial<ImageBedProviderConfig['http']>) {
-      const provider = this.config.providers.find((p) => p.id === id);
-      if (provider) {
-        provider.http = { ...provider.http, ...patch };
       }
     },
 

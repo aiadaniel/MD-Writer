@@ -32,18 +32,18 @@ const selectedPreset = computed<ImageBedPreset | null>(() => {
   return store.presetById(selectedProvider.value.presetId) ?? null;
 });
 
+/** Bucket 字段提示：腾讯云 COS 桶名须带 APPID 后缀，其余走通用提示。 */
+const bucketHint = computed(() => {
+  if (selectedPreset.value?.presetId === 'cos-tencent') {
+    return 'Bucket 名须带 APPID 后缀（自定义名称-APPID）';
+  }
+  return '不存在时上传会自动创建';
+});
+
 const global = computed(() => store.config.global);
 
 /** 可用的 S3 预设（presetId 非空）。 */
 const s3Presets = computed(() => store.presets.filter((p) => p.presetId));
-
-/** 当前选中的 provider 是否为 S3。 */
-const isS3Provider = computed(() => selectedProvider.value?.kind === 's3');
-
-/** 后端类型标签（原始 kind 是内部枚举值，不适合直接展示）。 */
-function kindLabel(kind: ImageBedProviderConfig['kind']): string {
-  return kind === 's3' ? 'S3 兼容' : 'HTTP 图床';
-}
 
 function selectProvider(id: string) {
   selectedProviderId.value = id;
@@ -112,7 +112,7 @@ function inputValue(event: Event): string {
 /** 当前 Provider 的凭据写入状态提示（成功/降级/待写入）。 */
 const credentialHint = computed(() => {
   const provider = selectedProvider.value;
-  if (!provider || provider.kind !== 's3') return '';
+  if (!provider) return '';
   const status = store.credentialStatusOf(provider.id);
   if (!status || status.key !== 'secretAccessKey') {
     return provider.s3?.secretAccessKey
@@ -304,13 +304,10 @@ function updateGlobal(patch: Partial<typeof global.value>) {
       <!-- 添加表单 -->
       <div v-if="showAddForm" class="imagebed-add-form">
         <select v-model="addFormPresetId" class="imagebed-select">
-          <option value="">选择预设...</option>
-          <optgroup v-if="s3Presets.length" label="S3 兼容存储">
-            <option v-for="p in s3Presets" :key="p.presetId" :value="p.presetId">
-              {{ p.displayName }}
-            </option>
-          </optgroup>
-          <option value="">自定义 HTTP 图床</option>
+          <option value="">选择 S3 预设...</option>
+          <option v-for="p in s3Presets" :key="p.presetId" :value="p.presetId">
+            {{ p.displayName }}
+          </option>
         </select>
         <button class="imagebed-btn imagebed-btn-primary" @click="addProvider" :disabled="!addFormPresetId">
           创建
@@ -331,7 +328,6 @@ function updateGlobal(patch: Partial<typeof global.value>) {
       >
         <div class="imagebed-provider-info">
           <span class="imagebed-provider-name">{{ provider.name }}</span>
-          <span class="imagebed-provider-kind">{{ kindLabel(provider.kind) }}</span>
           <span v-if="store.isDefaultProvider(provider.id)" class="imagebed-badge">默认</span>
           <span v-if="!provider.enabled" class="imagebed-badge imagebed-badge-off">未启用</span>
         </div>
@@ -374,154 +370,95 @@ function updateGlobal(patch: Partial<typeof global.value>) {
         <h3 class="imagebed-section-title">编辑：{{ selectedProvider.name }}</h3>
         <button class="imagebed-btn imagebed-btn-sm" @click="isEditingProvider = false">收起</button>
       </div>
+      <span v-if="selectedPreset?.note" class="imagebed-hint imagebed-preset-note">
+        {{ selectedPreset.note }}
+      </span>
 
       <!-- S3 配置 -->
-      <template v-if="isS3Provider">
-        <div class="imagebed-row">
-          <label class="imagebed-label">Scheme</label>
-          <select
-            :value="selectedProvider.s3.scheme"
-            @change="(e) => store.updateProviderS3(selectedProvider!.id, { scheme: inputValue(e) })"
-            class="imagebed-select imagebed-select-sm"
-          >
-            <option value="https">https</option>
-            <option value="http">http</option>
-          </select>
-          <span class="imagebed-hint">MinIO 本地常为 http</span>
-        </div>
-        <div class="imagebed-row">
-          <label class="imagebed-label">Endpoint</label>
-          <input
-            :value="selectedProvider.s3.endpoint"
-            @input="(e) => store.updateProviderS3(selectedProvider!.id, { endpoint: inputValue(e) })"
-            class="imagebed-input"
-            :placeholder="selectedPreset?.endpoint || 's3.example.com'"
+      <div class="imagebed-row">
+        <label class="imagebed-label">Scheme</label>
+        <select
+          :value="selectedProvider.s3.scheme"
+          @change="(e) => store.updateProviderS3(selectedProvider!.id, { scheme: inputValue(e) })"
+          class="imagebed-select imagebed-select-sm"
+        >
+          <option value="https">https</option>
+          <option value="http">http</option>
+        </select>
+        <span class="imagebed-hint">MinIO 本地常为 http</span>
+      </div>
+      <div class="imagebed-row">
+        <label class="imagebed-label">Endpoint</label>
+        <input
+          :value="selectedProvider.s3.endpoint"
+          @input="(e) => store.updateProviderS3(selectedProvider!.id, { endpoint: inputValue(e) })"
+          class="imagebed-input"
+          :placeholder="selectedPreset?.endpoint || 's3.example.com'"
+        />
+        <span class="imagebed-hint">不含 http(s):// 前缀</span>
+      </div>
+      <div class="imagebed-row">
+        <label class="imagebed-label">Bucket</label>
+        <input
+          :value="selectedProvider.s3.bucket"
+          @input="(e) => store.updateProviderS3(selectedProvider!.id, { bucket: inputValue(e) })"
+          class="imagebed-input"
+        />
+        <span class="imagebed-hint">{{ bucketHint }}</span>
+      </div>
+      <div class="imagebed-row">
+        <label class="imagebed-label">Region</label>
+        <input
+          :value="selectedProvider.s3.region"
+          @input="(e) => store.updateProviderS3(selectedProvider!.id, { region: inputValue(e) })"
+          class="imagebed-input"
+          :placeholder="selectedPreset?.region || 'us-east-1'"
+        />
+        <span class="imagebed-hint">
+          留空保存后自动补 {{ selectedPreset?.region || 'us-east-1' }}（SigV4 必填，空值会签名失败）
+        </span>
+      </div>
+      <div class="imagebed-row">
+        <label class="imagebed-label">Access Key ID</label>
+        <input
+          :value="selectedProvider.s3.accessKeyId"
+          @input="(e) => store.updateProviderS3(selectedProvider!.id, { accessKeyId: inputValue(e) })"
+          class="imagebed-input"
+        />
+      </div>
+      <div class="imagebed-row">
+        <label class="imagebed-label">Secret Access Key</label>
+        <input
+          type="password"
+          :value="secretValue(selectedProvider.id)"
+          @input="(e) => updateSecret(selectedProvider!.id, inputValue(e))"
+          @change="() => persistSecret(selectedProvider!.id)"
+          class="imagebed-input"
+          placeholder="加密保存到配置文件"
+        />
+        <span v-if="credentialHint" class="imagebed-hint" :class="credentialHintClass">
+          {{ credentialHint }}
+        </span>
+      </div>
+      <div class="imagebed-row">
+        <label class="imagebed-label">公网 URL 模板</label>
+        <input
+          :value="selectedProvider.s3.publicUrlTemplate"
+          @input="(e) => store.updateProviderS3(selectedProvider!.id, { publicUrlTemplate: inputValue(e) })"
+          class="imagebed-input"
+          :placeholder="selectedPreset?.publicUrlTemplate || 'https://{bucket}.{endpoint}/{key}'"
+        />
+        <span class="imagebed-hint">支持 {bucket} {region} {key} 占位符</span>
+      </div>
+      <div class="imagebed-row">
+        <label class="imagebed-label">Path Style</label>
+        <SettingsSwitch
+          label="Path Style"
+          :model-value="selectedProvider.s3.pathStyle"
+          @update:model-value="(v) => store.updateProviderS3(selectedProvider!.id, { pathStyle: v })"
           />
-          <span class="imagebed-hint">不含 http(s):// 前缀</span>
+          <span class="imagebed-hint">MinIO/自建单域名必须开启；OSS/COS 等托管服务可关闭</span>
         </div>
-        <div class="imagebed-row">
-          <label class="imagebed-label">Bucket</label>
-          <input
-            :value="selectedProvider.s3.bucket"
-            @input="(e) => store.updateProviderS3(selectedProvider!.id, { bucket: inputValue(e) })"
-            class="imagebed-input"
-          />
-          <span class="imagebed-hint">不存在时上传会自动创建</span>
-        </div>
-        <div class="imagebed-row">
-          <label class="imagebed-label">Region</label>
-          <input
-            :value="selectedProvider.s3.region"
-            @input="(e) => store.updateProviderS3(selectedProvider!.id, { region: inputValue(e) })"
-            class="imagebed-input"
-            :placeholder="selectedPreset?.region || 'us-east-1'"
-          />
-          <span class="imagebed-hint">
-            留空保存后自动补 {{ selectedPreset?.region || 'us-east-1' }}（SigV4 必填，空值会签名失败）
-          </span>
-        </div>
-        <div class="imagebed-row">
-          <label class="imagebed-label">Access Key ID</label>
-          <input
-            :value="selectedProvider.s3.accessKeyId"
-            @input="(e) => store.updateProviderS3(selectedProvider!.id, { accessKeyId: inputValue(e) })"
-            class="imagebed-input"
-          />
-        </div>
-        <div class="imagebed-row">
-          <label class="imagebed-label">Secret Access Key</label>
-          <input
-            type="password"
-            :value="secretValue(selectedProvider.id)"
-            @input="(e) => updateSecret(selectedProvider!.id, inputValue(e))"
-            @change="() => persistSecret(selectedProvider!.id)"
-            class="imagebed-input"
-            placeholder="加密保存到配置文件"
-          />
-          <span v-if="credentialHint" class="imagebed-hint" :class="credentialHintClass">
-            {{ credentialHint }}
-          </span>
-        </div>
-        <div class="imagebed-row">
-          <label class="imagebed-label">公网 URL 模板</label>
-          <input
-            :value="selectedProvider.s3.publicUrlTemplate"
-            @input="(e) => store.updateProviderS3(selectedProvider!.id, { publicUrlTemplate: inputValue(e) })"
-            class="imagebed-input"
-            :placeholder="selectedPreset?.publicUrlTemplate || 'https://{bucket}.{endpoint}/{key}'"
-          />
-          <span class="imagebed-hint">支持 {bucket} {region} {key} 占位符</span>
-        </div>
-        <div class="imagebed-row">
-          <label class="imagebed-label">Path Style</label>
-          <SettingsSwitch
-            label="Path Style"
-            :model-value="selectedProvider.s3.pathStyle"
-            @update:model-value="(v) => store.updateProviderS3(selectedProvider!.id, { pathStyle: v })"
-          />
-          <span class="imagebed-hint">MinIO/自建单域名必须开启；AWS 等托管服务可关闭</span>
-        </div>
-      </template>
-
-      <!-- HTTP 配置 -->
-      <template v-else>
-        <div class="imagebed-row">
-          <label class="imagebed-label">上传 URL</label>
-          <input
-            :value="selectedProvider.http.uploadUrl"
-            @input="(e) => store.updateProviderHttp(selectedProvider!.id, { uploadUrl: inputValue(e) })"
-            class="imagebed-input"
-            placeholder="https://example.com/upload"
-          />
-        </div>
-        <div class="imagebed-row">
-          <label class="imagebed-label">Method</label>
-          <input
-            :value="selectedProvider.http.method"
-            @input="(e) => store.updateProviderHttp(selectedProvider!.id, { method: inputValue(e) })"
-            class="imagebed-input imagebed-input-sm"
-          />
-        </div>
-        <div class="imagebed-row">
-          <label class="imagebed-label">文件字段名</label>
-          <input
-            :value="selectedProvider.http.fileField"
-            @input="(e) => store.updateProviderHttp(selectedProvider!.id, { fileField: inputValue(e) })"
-            class="imagebed-input imagebed-input-sm"
-          />
-        </div>
-        <div class="imagebed-row">
-          <label class="imagebed-label">Body 格式</label>
-          <select
-            :value="selectedProvider.http.bodyFormat"
-            @change="(e) => store.updateProviderHttp(selectedProvider!.id, { bodyFormat: inputValue(e) })"
-            class="imagebed-select"
-          >
-            <option value="multipart">multipart/form-data</option>
-            <option value="raw">raw bytes</option>
-          </select>
-        </div>
-        <div class="imagebed-row">
-          <label class="imagebed-label">URL JSON 路径</label>
-          <input
-            :value="selectedProvider.http.urlJsonPath"
-            @input="(e) => store.updateProviderHttp(selectedProvider!.id, { urlJsonPath: inputValue(e) })"
-            class="imagebed-input imagebed-input-sm"
-            placeholder="data.url"
-          />
-          <span class="imagebed-hint">空则取响应正文</span>
-        </div>
-        <div class="imagebed-row">
-          <label class="imagebed-label">敏感 Header Keys</label>
-          <input
-            :value="selectedProvider.http.sensitiveHeaderKeys.join(', ')"
-            @input="(e) => store.updateProviderHttp(selectedProvider!.id, { sensitiveHeaderKeys: (inputValue(e) as string).split(',').map((s) => s.trim()).filter(Boolean) })"
-            class="imagebed-input"
-            placeholder="authorization"
-          />
-          <span class="imagebed-hint">值加密保存到配置文件</span>
-        </div>
-      </template>
 
       <!-- 测试上传 / 保存配置（同一行；保存后随表单一起收起） -->
       <div class="imagebed-row imagebed-action-row">
@@ -594,6 +531,15 @@ function updateGlobal(patch: Partial<typeof global.value>) {
 
 .imagebed-hint.warn {
   color: #d97706;
+}
+
+/** 预设说明：编辑表单顶部的信息条，普通提示色但独立成块。 */
+.imagebed-preset-note {
+  display: block;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  line-height: 1.6;
 }
 
 .imagebed-input {
@@ -703,15 +649,6 @@ function updateGlobal(patch: Partial<typeof global.value>) {
 .imagebed-provider-name {
   font-weight: 600;
   font-size: 13px;
-}
-
-.imagebed-provider-kind {
-  font-size: 11px;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--bg-secondary);
-  color: var(--muted-color);
-  text-transform: uppercase;
 }
 
 .imagebed-badge {

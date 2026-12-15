@@ -634,11 +634,13 @@ pub struct AiUsageFile {
 // ---------------------------------------------------------------------------
 
 /// 图床 Provider 类型。
+///
+/// 历史版本曾支持 HTTP 图床（外部上传接口），现已移除；读取旧配置时由
+/// `strip_http_providers` 过滤掉带 `"kind": "http"` 的 Provider。
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ImageBedProviderKind {
     #[default]
-    Http,
     S3,
 }
 
@@ -726,22 +728,6 @@ impl Default for ImageBedGlobalConfig {
     }
 }
 
-/// HTTP 图床 Provider 配置。
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ImageBedHttpProvider {
-    pub upload_url: String,
-    pub method: String,
-    pub file_field: String,
-    /// 非敏感 header 直接存配置；敏感 header 值加密后存配置文件。
-    pub headers: Vec<ImageBedHeaderEntry>,
-    /// 敏感 header 的 key 名列表（值加密存储）。
-    pub sensitive_header_keys: Vec<String>,
-    pub body_format: String,
-    /// JSON 路径如 `data.url`，空表示取响应正文。
-    pub url_json_path: String,
-}
-
 /// S3 图床 Provider 配置。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -775,25 +761,7 @@ pub struct ImageBedProviderConfig {
     pub name: String,
     pub kind: ImageBedProviderKind,
     pub enabled: bool,
-    /// HTTP 与 S3 共用的 kind 相关字段（按 kind 取用）。
-    #[serde(flatten)]
-    pub config: ImageBedProviderFields,
-}
-
-/// HTTP / S3 共用字段容器（按 kind 区分取用哪些字段）。
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ImageBedProviderFields {
-    pub http: ImageBedHttpProvider,
     pub s3: ImageBedS3Provider,
-}
-
-/// HTTP 附加头。
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ImageBedHeaderEntry {
-    pub name: String,
-    pub value: String,
 }
 
 /// `~/.md-writer/imagebed-config.json` 顶层结构。

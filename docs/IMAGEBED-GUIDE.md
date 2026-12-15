@@ -5,7 +5,7 @@ MD Writer 支持将图片上传到远程图床，替代默认的本地 `.images/
 ## 快速开始
 
 1. 打开 **设置 → 图床**
-2. 点击「+ 添加」，选择一个 S3 预设（如阿里云 OSS）或自定义 HTTP 图床
+2. 点击「+ 添加」，选择一个 S3 预设（如阿里云 OSS）
 3. 填写 Bucket、Region、Access Key 等字段
 4. 点击「测试上传」验证连通性
 5. 打开「启用图床」总开关
@@ -13,22 +13,20 @@ MD Writer 支持将图片上传到远程图床，替代默认的本地 `.images/
 
 ## S3 兼容存储
 
-支持七个内置预设：
+支持五个内置预设：
 
 | 预设 | 说明 |
 |---|---|
-| AWS S3 | 标准 S3，virtual-hosted style |
 | 阿里云 OSS | S3 兼容端点，2025-03-20 起新用户内地地域须绑自定义域名 |
-| 腾讯云 COS | Bucket 需带 appId 后缀 |
+| 腾讯云 COS | Bucket 名为「自定义名称-APPID」格式（如 md-writer-1250000000），endpoint 地域须与桶一致 |
 | 华为 OBS | 仅 path-style，payload hash 必须 UNSIGNED-PAYLOAD |
-| Cloudflare R2 | 免流量费，需绑定自定义域或 r2.dev |
 | MinIO | 自建对象存储，常为 http |
 | 通用 S3 | 兜底模板，全部字段需用户填写 |
 
 ### 配置字段
 
 - **Endpoint**：不含协议的主机名（如 `s3.us-east-1.amazonaws.com`），scheme 由预设提供
-- **Bucket**：存储桶名称
+- **Bucket**：存储桶名称（腾讯云 COS 须为「自定义名称-APPID」格式，如 `md-writer-1250000000`）
 - **Region**：地域（如 `us-east-1`、`oss-cn-hangzhou`）
 - **Access Key ID**：非密钥，直接存配置文件
 - **Secret Access Key**：加密后存配置文件（配置文件中不含明文）。输入框失焦即自动加密保存，写成功后字段下方显示「✓ 已加密保存到配置文件」
@@ -37,7 +35,7 @@ MD Writer 支持将图片上传到远程图床，替代默认的本地 `.images/
 
 ### 凭据安全
 
-- Secret Access Key 和敏感 HTTP Header 值经 AES-256-GCM 加密后存入配置文件（`enc:v1:` 前缀），密钥由本机用户目录派生
+- Secret Access Key 经 AES-256-GCM 加密后存入配置文件（`enc:v1:` 前缀），密钥由本机用户目录派生
   - macOS → Keychain
   - Windows → Credential Manager
   - Linux → Secret Service (libsecret)
@@ -45,29 +43,6 @@ MD Writer 支持将图片上传到远程图床，替代默认的本地 `.images/
 - 删除 Provider 时其加密凭据一并移除
 - 加密保存失败时面板显示「⚠ 凭据加密保存失败，暂以明文保留（原因）」，功能不中断
 - 重新打开设置面板会提示「✓ 已保存过密钥」，无需重复输入；只有要更换密钥时才需要重新填写
-
-## 自定义 HTTP 图床
-
-适用于不走 S3 协议的图床服务（如 PicGo、SM.MS、自建 API）。
-
-### 配置字段
-
-- **Upload URL**：上传接口地址（`http://` 或 `https://`）
-- **Method**：HTTP 方法（默认 `POST`）
-- **File Field**：multipart 表单中文件字段的名称（默认 `file`）
-- **Body Format**：`multipart`（multipart/form-data）或 `raw`（原始字节）
-- **URL JSON Path**：从 JSON 响应中提取图片 URL 的路径（如 `data.url`），留空则取响应正文
-- **Sensitive Header Keys**：需要加密保存的 Header 名列表（如 `authorization`），值解密后附加到请求
-
-### HTTP 响应格式
-
-- **Body Format = multipart**：服务端返回 JSON，从中提取 URL。示例响应：
-
-```json
-{ "data": { "url": "https://example.com/abc123.png" } }
-```
-
-- **Body Format = raw**：服务端返回的响应正文即为图片 URL（纯文本）
 
 ## 图片处理
 
