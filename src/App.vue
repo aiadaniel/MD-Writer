@@ -26,7 +26,6 @@ import AboutModal from './components/AboutModal.vue';
 import HistoryPanel from './components/History/HistoryPanel.vue';
 import { message as showDialogMessage } from './services/tauri/dialog';
 import { importDocumentImage } from './services/tauri/document';
-import { imagebedReadFileAsBase64, imagebedUpload } from './services/tauri/imagebed';
 import Sidebar from './components/Editor/Sidebar.vue';
 import SourceEditorView from './components/Editor/SourceEditorView.vue';
 import TabBar from './components/Editor/TabBar.vue';
@@ -47,7 +46,6 @@ import { useSettingsStore } from './stores/settings';
 import { useRecentFoldersStore } from './stores/recentFolders';
 import { useRecentFilesStore } from './stores/recentFiles';
 import { useFoldedHeadingsStore } from './stores/foldedHeadings';
-import { useImagebedConfigStore } from './stores/imagebedConfig';
 import { useSearchStore } from './stores/search';
 import type { SearchBufferOverride } from './services/tauri/search';
 import { findCommandByShortcut } from './utils/shortcuts';
@@ -721,10 +719,23 @@ async function handleInsertDroppedImage(path: string) {
     return;
   }
 
-  // 图床开启 → 走远程上传链路
-  const imagebed = useImagebedConfigStore();
-  if (imagebed.isImagebedUsable) {
-    await handleImagebedDrop(path);
+  // 图床开启 → 走远程上传链路（动态加载图床模块：主 bundle 不携带图床代码，
+  // 启动与设置首开不再为它付出解析成本；首次拖入图片时加载一次后缓存）
+  const imagebedModule = await import('./composables/useImagebedDrop');
+  if (imagebedModule.isImagebedUsable()) {
+    await imagebedModule.handleImagebedDrop(path, {
+      showWarning: showImagePasteWarning,
+      getDocPath: () => activeTab.value.path ?? null,
+      isSourceMode: () => isSourceMode.value,
+      insertIntoSource: (text) => activeSourceEditorRef.value?.insertPlainText(text),
+      insertIntoEditor: (src, alt) => {
+        const ok = activeEditorRef.value?.insertImage?.(src, alt) ?? false;
+        if (!ok) {
+          showImagePasteWarning('当前视图无法插入图片，请切换到编辑视图后重试。');
+        }
+        return ok;
+      },
+    });
     return;
   }
 
@@ -747,81 +758,6 @@ async function handleInsertDroppedImage(path: string) {
     console.error('Failed to import dropped image:', error);
     showImagePasteWarning('图片拖入失败，请重试。');
   }
-}
-
-/** 图床开启时：读取文件 → 上传 → 插入远程 URL。 */
-async function handleImagebedDrop(path: string) {
-  const imagebed = useImagebedConfigStore();
-  const provider = imagebed.activeProvider;
-  if (!provider) {
-    showImagePasteWarning('图床未配置可用 Provider，请先在设置中添加。');
-    return;
-  }
-
-  const global = imagebed.config.global;
-  const docPath = activeTab.value.path ?? null;
-  const fileName = basename(path) || `dropped-${Date.now()}.png`;
-  const ext = path.split('.').pop()?.toLowerCase() || 'png';
-  const mimeType = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg'
-    : ext === 'gif' ? 'image/gif'
-    : ext === 'svg' ? 'image/svg+xml'
-    : ext === 'webp' ? 'image/webp'
-    : 'image/png';
-
-  // 校验
-  const maxBytes = global.maxSizeMb * 1024 * 1024;
-  const fileSize = await getFileSize(path);
-  if (fileSize > maxBytes) {
-    showImagePasteWarning(`图片过大：超过上限 ${global.maxSizeMb}MB`);
-    return;
-  }
-  if (!global.allowedMimeTypes.includes(mimeType)) {
-    showImagePasteWarning(`不支持的图片格式：${mimeType}`);
-    return;
-  }
-
-  try {
-    const base64 = await imagebedReadFileAsBase64(path);
-    const objectKey = buildImageBedKey(docPath, fileName, global.keyPrefix);
-    const result = await imagebedUpload({
-      providerId: provider.id,
-      objectKey,
-      fileName,
-      mimeType,
-      base64,
-    });
-    const src = result.url;
-    const alt = fileName.replace(/\.[^.]+$/, '');
-    if (isSourceMode.value) {
-      activeSourceEditorRef.value?.insertPlainText(`![](${src})`);
-    } else if (!activeEditorRef.value?.insertImage?.(src, alt)) {
-      showImagePasteWarning('当前视图无法插入图片，请切换到编辑视图后重试。');
-    }
-  } catch (error) {
-    console.error('Failed to upload dropped image to image bed:', error);
-    showImagePasteWarning(`图片上传失败：${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
-/** 获取本地文件大小（字节）。 */
-async function getFileSize(path: string): Promise<number> {
-  try {
-    const base64 = await imagebedReadFileAsBase64(path);
-    // base64 长度 × 3/4 ≈ 原始字节数
-    return Math.round(base64.length * 3 / 4);
-  } catch {
-    return 0;
-  }
-}
-
-/** 生成图床对象键。 */
-function buildImageBedKey(docPath: string | null, fileName: string, keyPrefix: string): string {
-  const prefix = keyPrefix.trim().replace(/^\/+|\/+$/g, '') || 'md-writer';
-  const docName = docPath
-    ? (docPath.split(/[\\/]/).pop() || '未命名文档').replace(/\.(md|markdown)$/, '')
-    : '未命名文档';
-  const safeName = fileName.replace(/[\/\\]/g, '').replace(/\.\./g, '').trim();
-  return `${prefix}/${docName}/${safeName}`;
 }
 
 const windowSession = useAppWindowSession({

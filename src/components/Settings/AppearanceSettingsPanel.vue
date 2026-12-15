@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref, onMounted } from 'vue';
 import SettingsFontSelect from './SettingsFontSelect.vue';
 import SettingsRangeField from './SettingsRangeField.vue';
 import SettingsReadingWidthSelector from './SettingsReadingWidthSelector.vue';
@@ -14,6 +15,21 @@ const fontFamily = defineModel<string>('fontFamily', { required: true });
 const lineHeight = defineModel<number>('lineHeight', { required: true });
 const readingWidth = defineModel<'narrow' | 'medium' | 'wide'>('readingWidth', {
   required: true,
+});
+
+// 重内容（主题卡片 + 字体下拉）延迟到下一帧渲染，先显示占位符，
+// 避免首开时一次性创建 ~480 个主题卡片 DOM + 几百个字体 option 与弹窗
+// Transition 挤在同一帧。rAF 回调在下一次 paint 之前执行：占位符先 paint
+// 一帧可见，重内容在下一帧补上；用 nextTick 无效（微任务仍在同帧 paint 前完成）。
+const contentReady = ref(false);
+onMounted(() => {
+  if (typeof requestAnimationFrame !== 'function') {
+    contentReady.value = true; // 非浏览器环境（单测）直接渲染
+    return;
+  }
+  requestAnimationFrame(() => {
+    contentReady.value = true;
+  });
 });
 </script>
 
@@ -40,7 +56,8 @@ const readingWidth = defineModel<'narrow' | 'medium' | 'wide'>('readingWidth', {
           <p class="settings-section-desc">所有主题默认直接展示，方便快速横向比较。</p>
         </div>
       </div>
-      <ThemeSelector />
+      <ThemeSelector v-if="contentReady" />
+      <div v-else class="appearance-placeholder">正在加载主题…</div>
     </section>
 
     <section class="settings-section-card">
@@ -75,7 +92,8 @@ const readingWidth = defineModel<'narrow' | 'medium' | 'wide'>('readingWidth', {
           max-label="24px"
         />
 
-        <SettingsFontSelect v-model="fontFamily" class="settings-form-item" />
+        <SettingsFontSelect v-if="contentReady" v-model="fontFamily" class="settings-form-item" />
+        <div v-else class="appearance-placeholder">正在加载字体…</div>
 
         <SettingsRangeField
           v-model="lineHeight"
@@ -103,5 +121,12 @@ const readingWidth = defineModel<'narrow' | 'medium' | 'wide'>('readingWidth', {
   display: flex;
   flex-direction: column;
   gap: 24px;
+}
+
+.appearance-placeholder {
+  padding: 16px;
+  color: var(--muted-color);
+  font-size: 13px;
+  text-align: center;
 }
 </style>

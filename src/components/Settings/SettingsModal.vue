@@ -1,19 +1,23 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, defineAsyncComponent } from 'vue';
 import { useSettingsStore } from '../../stores/settings';
 import { confirm } from '../../services/tauri/dialog';
+// appearance 是默认 tab 且体量小，保持同步导入保证首开零延迟；
+// 其余面板（尤其图床 25KB + S3 签名依赖、AI 35KB、工具栏 21KB）改为
+// 按需加载：主 bundle 不再携带它们的代码，App 启动与首开设置都不再
+// 为它们付出解析成本，切换到对应 tab 时才下载 chunk。
 import AppearanceSettingsPanel from './AppearanceSettingsPanel.vue';
-import AiSettingsPanel from './AiSettingsPanel.vue';
-import EditorSettingsPanel from './EditorSettingsPanel.vue';
-import ExportSettingsPanel from './ExportSettingsPanel.vue';
-import SaveSettingsPanel from './SaveSettingsPanel.vue';
+const AiSettingsPanel = defineAsyncComponent(() => import('./AiSettingsPanel.vue'));
+const EditorSettingsPanel = defineAsyncComponent(() => import('./EditorSettingsPanel.vue'));
+const ExportSettingsPanel = defineAsyncComponent(() => import('./ExportSettingsPanel.vue'));
+const SaveSettingsPanel = defineAsyncComponent(() => import('./SaveSettingsPanel.vue'));
 import SettingsModalFooter from './SettingsModalFooter.vue';
 import SettingsModalHeader from './SettingsModalHeader.vue';
 import SettingsPageHeader from './SettingsPageHeader.vue';
 import SettingsSidebarNav, { type SettingsTabKey } from './SettingsSidebarNav.vue';
-import ShortcutSettingsPanel from './ShortcutSettingsPanel.vue';
-import ToolbarSettingsPanel from './ToolbarSettingsPanel.vue';
-import ImagebedSettingsPanel from './ImagebedSettingsPanel.vue';
+const ShortcutSettingsPanel = defineAsyncComponent(() => import('./ShortcutSettingsPanel.vue'));
+const ToolbarSettingsPanel = defineAsyncComponent(() => import('./ToolbarSettingsPanel.vue'));
+const ImagebedSettingsPanel = defineAsyncComponent(() => import('./ImagebedSettingsPanel.vue'));
 import { useShortcutSettings } from './useShortcutSettings';
 
 const settingsStore = useSettingsStore();
@@ -35,6 +39,29 @@ watch(activeTab, (tab) => {
     mountedTabs.value = new Set(mountedTabs.value).add(tab);
   }
 });
+
+// 首开渲染拆帧：首次打开设置时，整棵设置组件树（appearance 面板的
+// ~330 个主题卡片节点 + 字体下拉的几百个 option）若与弹窗 Transition
+// 挤在同一帧，会造成可感知卡顿。改为弹窗壳（头部/侧栏）先渲染，
+// 面板内容在下一帧挂载，体感「秒开」。
+// 注意必须用 requestAnimationFrame 而不是 nextTick：nextTick 只是 Vue
+// 微任务，仍在同一帧 paint 之前完成，浏览器首帧就把所有内容画出来，
+// 拆帧不生效。rAF 回调在下一次 paint 之前执行，弹窗壳先 paint 一帧。
+const panelsReady = ref(false);
+watch(
+  () => settingsStore.isModalOpen,
+  (open) => {
+    if (open && !panelsReady.value) {
+      if (typeof requestAnimationFrame !== 'function') {
+        panelsReady.value = true; // 非浏览器环境（单测）直接渲染
+        return;
+      }
+      requestAnimationFrame(() => {
+        panelsReady.value = true;
+      });
+    }
+  },
+);
 const {
   conflictWarning,
   editingId,
@@ -150,7 +177,7 @@ function onKeyDown(e: KeyboardEvent) {
               class="flex-1 overflow-y-auto settings-content-area"
               style="background-color: var(--bg-secondary)"
             >
-              <div class="settings-content">
+              <div v-if="panelsReady" class="settings-content">
                 <SettingsPageHeader
                   :title="activeTabMeta.title"
                   :description="activeTabMeta.description"

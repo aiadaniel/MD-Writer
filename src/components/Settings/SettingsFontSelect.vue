@@ -15,6 +15,28 @@ const systemFonts = ref<string[]>([]);
 // 开销可观；fontGroups 依赖 systemFonts/model 会重复计算，缓存后只测一次。
 const monoCache = new Map<string, boolean>();
 
+// 字体 option 分批渲染：macOS 系统字体可达数百个，一次性创建几百个
+// <option> 节点会与弹窗首帧渲染挤在一起造成卡顿；每帧渲染一批，
+// 全部就绪通常只需两三帧。
+const FONT_BATCH_SIZE = 120;
+const renderedFontCount = ref(0);
+let batchRafId: number | null = null;
+
+function scheduleFontBatches(total: number) {
+  if (batchRafId !== null) return;
+  if (typeof requestAnimationFrame !== 'function') {
+    // 非浏览器环境（单测）直接全量渲染
+    renderedFontCount.value = total;
+    return;
+  }
+  const step = () => {
+    batchRafId = null;
+    renderedFontCount.value = Math.min(renderedFontCount.value + FONT_BATCH_SIZE, total);
+    if (renderedFontCount.value < total) scheduleFontBatches(total);
+  };
+  batchRafId = requestAnimationFrame(step);
+}
+
 // 用 canvas 测量 'i' 与 'W' 宽度是否相等，判断是否为等宽字体。
 function isMonospace(family: string): boolean {
   const cached = monoCache.get(family);
@@ -47,7 +69,9 @@ const fontGroups = computed(() => {
     names.add(current);
   }
 
-  const all = Array.from(names).sort((a, b) => a.localeCompare(b));
+  const all = Array.from(names)
+    .sort((a, b) => a.localeCompare(b))
+    .slice(0, renderedFontCount.value);
   const mono: string[] = [];
   const text: string[] = [];
 
@@ -88,6 +112,13 @@ async function loadFonts() {
 }
 
 onMounted(loadFonts);
+
+// 字体列表到达后分批渲染 option（首帧只出 select 壳）
+watch(systemFonts, (fonts) => {
+  const extra = model.value && model.value !== FALLBACK_SYSTEM && !fonts.includes(model.value) ? 1 : 0;
+  renderedFontCount.value = 0;
+  scheduleFontBatches(fonts.length + extra);
+});
 
 // 若当前值在加载完成后不在系统字体中，且非 system-ui，则回退到 system-ui
 watch(loading, (done) => {

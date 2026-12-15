@@ -13,6 +13,18 @@ export default defineConfig(async () => ({
   // 进而 tauri build 整体中断。dist 为 gitignored 的构建产物, 残留旧 hash 文件无害。
   build: {
     emptyOutDir: false,
+    // 图床模块（store + S3 签名服务）显式钉进独立 chunk：默认分包启发式
+    // 会把 imagebedConfig store 合进入口 chunk，主 bundle 随之膨胀，拖慢
+    // App 启动与设置首开。它们只在拖入图片/打开图床设置时按需加载。
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('stores/imagebedConfig') || id.includes('services/tauri/imagebed')) {
+            return 'imagebed';
+          }
+        },
+      },
+    },
   },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
