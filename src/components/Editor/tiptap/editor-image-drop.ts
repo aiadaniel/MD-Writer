@@ -1,8 +1,10 @@
 import type { EditorView } from '@tiptap/pm/view';
 
 import { useFileStore } from '../../../stores/file';
+import { useImagebedConfigStore } from '../../../stores/imagebedConfig';
 import { saveDocumentImage } from '../../../services/tauri/document';
 import { arrayBufferToBase64, emitImagePasteWarning } from './editor-image-paste';
+import { insertImages } from './editor-image-upload';
 import {
   handleEditorTreeImageDrop,
   insertImageAtCoords,
@@ -62,17 +64,25 @@ export function handleEditorImageDrop(
   // 1. 文件树拖入（引用已有文件）
   if (handleEditorTreeImageDrop(view, event)) return true;
 
-  // 2. OS 文件拖入（落盘到 .images/）
+  // 2. OS 文件拖入
   const files = event.dataTransfer?.files;
   if (!files || files.length === 0) return false;
 
+  event.preventDefault();
+
+  // 图床开启 → 走统一远程上传链路（不需要文档已保存）
+  const imagebed = useImagebedConfigStore();
+  if (imagebed.isImagebedUsable) {
+    void handleOsImageFilesDrop(view, event, documentPath);
+    return true;
+  }
+
+  // 图床关闭 → 走 .images/ 本地链路（需文档已保存）
   if (!documentPath) {
-    event.preventDefault();
     emitImagePasteWarning('请先保存文档后再拖入图片，未保存的文档无法将图片保存到本地。');
     return true;
   }
 
-  event.preventDefault();
   void handleOsImageFilesDrop(view, event, documentPath);
   return true;
 }
@@ -80,12 +90,20 @@ export function handleEditorImageDrop(
 async function handleOsImageFilesDrop(
   view: EditorView,
   event: DragEvent,
-  documentPath: string,
+  documentPath: string | null,
 ): Promise<void> {
-  const files = Array.from(event.dataTransfer?.files ?? []);
-  for (const file of files) {
-    if (!isOsImageFile(file)) continue;
+  const files = Array.from(event.dataTransfer?.files ?? []).filter(isOsImageFile);
 
+  // 图床开启 → 走统一远程上传链路（不需要文档已保存）
+  const imagebed = useImagebedConfigStore();
+  if (imagebed.isImagebedUsable) {
+    await insertImages(files, view, event);
+    return;
+  }
+
+  // 图床关闭 → 走 .images/ 本地链路
+  if (!documentPath) return;
+  for (const file of files) {
     try {
       const buffer = await file.arrayBuffer();
       const base64 = arrayBufferToBase64(buffer);

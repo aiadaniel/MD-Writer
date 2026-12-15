@@ -1,7 +1,9 @@
 import type { EditorView } from '@tiptap/pm/view';
 
 import { useFileStore } from '../../../stores/file';
+import { useImagebedConfigStore } from '../../../stores/imagebedConfig';
 import { saveDocumentImage } from '../../../services/tauri/document';
+import { insertImages } from './editor-image-upload';
 
 const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'];
 
@@ -77,7 +79,8 @@ export function isPastedImage(event: ClipboardEvent): boolean {
 }
 
 /**
- * 把剪贴板中的图片落盘到文档同级的 .images/ 文件夹，并插入为相对路径图片节点。
+ * 把剪贴板中的图片插入编辑器。
+ * 图床开启时走远程上传链路（不需要文档已保存）；关闭时走 .images/ 本地链路。
  * 调用方需先用 isPastedImage 判定为图片粘贴，并以同步方式返回 true 阻止默认处理。
  */
 export async function handleEditorImagePaste(
@@ -90,14 +93,21 @@ export async function handleEditorImagePaste(
   const file = findPastedImage(clipboard);
   if (!file) return;
 
-  const documentPath = useFileStore().currentFile.path;
-  if (!documentPath) {
-    event.preventDefault();
-    emitImagePasteWarning('请先保存文档后再粘贴图片，未保存的文档无法将图片保存到本地。');
+  event.preventDefault();
+
+  // 图床开启 → 走统一远程上传链路
+  const imagebed = useImagebedConfigStore();
+  if (imagebed.isImagebedUsable) {
+    await insertImages([file], view, null);
     return;
   }
 
-  event.preventDefault();
+  // 图床关闭 → 走 .images/ 本地链路（需文档已保存）
+  const documentPath = useFileStore().currentFile.path;
+  if (!documentPath) {
+    emitImagePasteWarning('请先保存文档后再粘贴图片，未保存的文档无法将图片保存到本地。');
+    return;
+  }
 
   try {
     const buffer = await file.arrayBuffer();
