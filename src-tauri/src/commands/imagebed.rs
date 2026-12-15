@@ -3,7 +3,7 @@ use crate::models::{
     ImageBedConfigFile, ImageBedCredentialSaveResult, ImageBedDeleteProviderResult,
     ImageBedDeleteResult, ImageBedHeaderEntry, ImageBedIndexFile, ImageBedPreset,
     ImageBedProviderConfig, ImageBedProviderKind, ImageBedS3Provider, ImageBedTestResult,
-    ProviderCapabilities, UploadImageRequest, UploadRecord, UploadResult,
+    UploadImageRequest, UploadRecord, UploadResult,
 };
 use crate::commands::config::{atomic_write, APP_CONFIG_DIR_NAME};
 use base64::{engine::general_purpose, Engine as _};
@@ -1704,21 +1704,6 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-pub fn provider_capabilities(kind: ImageBedProviderKind) -> ProviderCapabilities {
-    match kind {
-        ImageBedProviderKind::Http => ProviderCapabilities {
-            upload: true,
-            delete: false,
-            list: false,
-        },
-        ImageBedProviderKind::S3 => ProviderCapabilities {
-            upload: true,
-            delete: true,
-            list: false,
-        },
-    }
-}
-
 // ---------------------------------------------------------------------------
 // 测试
 // ---------------------------------------------------------------------------
@@ -1961,20 +1946,6 @@ mod tests {
             public_url_for(&provider.config.s3, "a.png"),
             "https://minio2.chmrc.cn/md-writer/a.png"
         );
-    }
-
-    #[test]
-    fn provider_capabilities_s3_supports_delete() {
-        let caps = provider_capabilities(ImageBedProviderKind::S3);
-        assert!(caps.upload);
-        assert!(caps.delete);
-    }
-
-    #[test]
-    fn provider_capabilities_http_no_delete() {
-        let caps = provider_capabilities(ImageBedProviderKind::Http);
-        assert!(caps.upload);
-        assert!(!caps.delete);
     }
 
     #[test]

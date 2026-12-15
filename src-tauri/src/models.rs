@@ -878,15 +878,6 @@ pub struct ImageBedIndexFile {
     pub records: Vec<UploadRecord>,
 }
 
-/// Provider 能力声明。
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub struct ProviderCapabilities {
-    pub upload: bool,
-    pub delete: bool,
-    pub list: bool,
-}
-
 /// 测试上传结果。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
