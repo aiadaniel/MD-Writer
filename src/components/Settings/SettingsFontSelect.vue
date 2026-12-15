@@ -1,40 +1,41 @@
 <script setup lang="ts">
 import { onMounted, ref, computed, watch } from 'vue';
 
-import { invokeCommand } from '../../services/tauri/client';
-import { TAURI_COMMANDS } from '../../services/tauri/command-names';
+import { loadSystemFonts } from '../../utils/system-fonts';
 
 const model = defineModel<string>({ required: true });
 
 // 始终保留的兜底选项：system-ui 是跨平台最稳的默认，不依赖任何已安装字体。
 const FALLBACK_SYSTEM = 'system-ui';
 
-// 当系统字体枚举失败（例如非 Tauri 环境 / 命令不可用）时的极小白名单，
-// 保证选择器不会变成空白。
-const EMERGENCY_FALLBACK = [
-  'system-ui',
-  'Menlo',
-  'Monaco',
-  'PingFang SC',
-  'Microsoft YaHei',
-  'Consolas',
-  'Helvetica Neue',
-];
-
 const loading = ref(true);
 const systemFonts = ref<string[]>([]);
 
+// 等宽判定结果缓存：系统字体可能有几百个，canvas measureText 逐个测
+// 开销可观；fontGroups 依赖 systemFonts/model 会重复计算，缓存后只测一次。
+const monoCache = new Map<string, boolean>();
+
 // 用 canvas 测量 'i' 与 'W' 宽度是否相等，判断是否为等宽字体。
 function isMonospace(family: string): boolean {
-  if (typeof document === 'undefined') return false;
+  const cached = monoCache.get(family);
+  if (cached !== undefined) return cached;
+  if (typeof document === 'undefined') {
+    monoCache.set(family, false);
+    return false;
+  }
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
-  if (!ctx) return false;
+  if (!ctx) {
+    monoCache.set(family, false);
+    return false;
+  }
   ctx.font = `16px "${family}", monospace`;
   const wI = ctx.measureText('i').width;
   const wW = ctx.measureText('W').width;
   // 容差 0.5px，规避亚像素误差
-  return Math.abs(wI - wW) < 0.5;
+  const result = Math.abs(wI - wW) < 0.5;
+  monoCache.set(family, result);
+  return result;
 }
 
 const fontGroups = computed(() => {
@@ -79,15 +80,8 @@ const fontGroups = computed(() => {
 async function loadFonts() {
   loading.value = true;
   try {
-    const fonts = await invokeCommand<string[]>(TAURI_COMMANDS.listSystemFonts);
-    if (Array.isArray(fonts) && fonts.length > 0) {
-      systemFonts.value = fonts;
-    } else {
-      systemFonts.value = [...EMERGENCY_FALLBACK];
-    }
-  } catch {
-    // 命令不可用（如纯 Web 环境）时降级
-    systemFonts.value = [...EMERGENCY_FALLBACK];
+    // 命中模块级缓存（App 启动已预取）时几乎零成本；未命中才等待 IPC。
+    systemFonts.value = await loadSystemFonts();
   } finally {
     loading.value = false;
   }

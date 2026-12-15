@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useSettingsStore } from '../../stores/settings';
 import { confirm } from '../../services/tauri/dialog';
 import AppearanceSettingsPanel from './AppearanceSettingsPanel.vue';
@@ -24,6 +24,17 @@ const settings = computed(() => settingsStore.settings);
 
 // 当前选中的设置分组
 const activeTab = ref<SettingsTabKey>('appearance');
+
+// 按需挂载：只挂载「访问过」的 tab。首次打开设置时 8 个面板全部同时
+// 挂载（含 IPC 加载与大量 DOM 创建）是首开慢的主因；改成切换时才挂载，
+// 已挂载的保持 v-show，切换回来不丢状态。
+// 集合只增不减：访问过的面板常驻（含隐藏态），二次打开设置零重建。
+const mountedTabs = ref<Set<SettingsTabKey>>(new Set(['appearance']));
+watch(activeTab, (tab) => {
+  if (!mountedTabs.value.has(tab)) {
+    mountedTabs.value = new Set(mountedTabs.value).add(tab);
+  }
+});
 const {
   conflictWarning,
   editingId,
@@ -122,7 +133,7 @@ function onKeyDown(e: KeyboardEvent) {
     <Transition name="modal">
       <div
         v-if="settingsStore.isModalOpen"
-        class="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/40"
         tabindex="-1"
         @click="onOverlayClick"
         @keydown="onKeyDown"
@@ -154,6 +165,7 @@ function onKeyDown(e: KeyboardEvent) {
 
                 <!-- 外观设置 -->
                 <AppearanceSettingsPanel
+                  v-if="mountedTabs.has('appearance')"
                   v-show="activeTab === 'appearance'"
                   v-model:font-size="settings.fontSize"
                   v-model:font-family="settings.fontFamily"
@@ -164,6 +176,7 @@ function onKeyDown(e: KeyboardEvent) {
 
                 <!-- 编辑器设置 -->
                 <EditorSettingsPanel
+                  v-if="mountedTabs.has('editor')"
                   v-show="activeTab === 'editor'"
                   v-model:show-line-numbers="settings.showLineNumbers"
                   v-model:line-focus="settings.lineFocus"
@@ -177,13 +190,20 @@ function onKeyDown(e: KeyboardEvent) {
                 />
 
                 <!-- 工具栏设置 -->
-                <ToolbarSettingsPanel v-show="activeTab === 'toolbar'" />
+                <ToolbarSettingsPanel
+                  v-if="mountedTabs.has('toolbar')"
+                  v-show="activeTab === 'toolbar'"
+                />
 
                 <!-- AI 配置 -->
-                <AiSettingsPanel v-show="activeTab === 'ai'" />
+                <AiSettingsPanel
+                  v-if="mountedTabs.has('ai')"
+                  v-show="activeTab === 'ai'"
+                />
 
                 <!-- 快捷键设置 -->
                 <ShortcutSettingsPanel
+                  v-if="mountedTabs.has('shortcuts')"
                   v-show="activeTab === 'shortcuts'"
                   :conflict-warning="conflictWarning"
                   :editing-id="editingId"
@@ -208,6 +228,7 @@ function onKeyDown(e: KeyboardEvent) {
 
                 <!-- 保存设置 -->
                 <SaveSettingsPanel
+                  v-if="mountedTabs.has('save')"
                   v-show="activeTab === 'save'"
                   v-model:auto-save="settings.autoSave"
                   v-model:auto-save-interval="settings.autoSaveInterval"
@@ -221,6 +242,7 @@ function onKeyDown(e: KeyboardEvent) {
 
                 <!-- 导出设置 -->
                 <ExportSettingsPanel
+                  v-if="mountedTabs.has('export')"
                   v-show="activeTab === 'export'"
                   v-model:wechat-theme="settings.wechatTheme"
                   v-model:export-html-template="settings.exportHtmlTemplate"
@@ -229,7 +251,10 @@ function onKeyDown(e: KeyboardEvent) {
                 />
 
                 <!-- 图床设置 -->
-                <ImagebedSettingsPanel v-show="activeTab === 'imagebed'" />
+                <ImagebedSettingsPanel
+                  v-if="mountedTabs.has('imagebed')"
+                  v-show="activeTab === 'imagebed'"
+                />
               </div>
             </div>
           </div>

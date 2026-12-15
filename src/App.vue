@@ -52,6 +52,7 @@ import { useSearchStore } from './stores/search';
 import type { SearchBufferOverride } from './services/tauri/search';
 import { findCommandByShortcut } from './utils/shortcuts';
 import { basename, dirname } from './utils/path';
+import { prefetchSystemFonts } from './utils/system-fonts';
 
 const MarkdownEditor = defineAsyncComponent(() => import('./components/Editor/MarkdownEditor.vue'));
 const AiDock = defineAsyncComponent(() => import('./components/AI/AiDock.vue'));
@@ -1123,6 +1124,9 @@ useMenuEvents(async (commandId) => {
 });
 
 onMounted(async () => {
+  // 字体枚举（macOS 上首次可达数百 ms）后台预取并缓存，
+  // 打开设置面板时直接命中，避免首开同步等待 IPC。
+  prefetchSystemFonts();
   startUpdateCheck();
   await settingsStore.init();
   // 容器此时已完成首次布局，按真实宽度再收紧一次面板宽度
