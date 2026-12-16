@@ -90,122 +90,22 @@
 
     <!-- 表格工具条（光标位于表格内时显示）；可被设置关闭 -->
     <div v-if="inTable && showTableMenu" class="bubble-menu-toolbar bubble-menu-table-bar">
-      <button
-        class="bubble-menu-btn"
-        title="在左侧插入列"
-        :disabled="!can('table.addColumnBefore')"
-        @click="exec('table.addColumnBefore')"
-      >
-        ⇤∣
-      </button>
-      <button
-        class="bubble-menu-btn"
-        title="在右侧插入列"
-        :disabled="!can('table.addColumnAfter')"
-        @click="exec('table.addColumnAfter')"
-      >
-        ∣⇥
-      </button>
-      <button
-        class="bubble-menu-btn bubble-menu-btn--danger"
-        title="删除当前列"
-        :disabled="!can('table.deleteColumn')"
-        @click="exec('table.deleteColumn')"
-      >
-        ✕列
-      </button>
-      <div class="bubble-menu-divider"></div>
-      <button
-        class="bubble-menu-btn"
-        title="在上方插入行"
-        :disabled="!can('table.addRowBefore')"
-        @click="exec('table.addRowBefore')"
-      >
-        ↑行
-      </button>
-      <button
-        class="bubble-menu-btn"
-        title="在下方插入行"
-        :disabled="!can('table.addRowAfter')"
-        @click="exec('table.addRowAfter')"
-      >
-        ↓行
-      </button>
-      <button
-        class="bubble-menu-btn bubble-menu-btn--danger"
-        title="删除当前行"
-        :disabled="!can('table.deleteRow')"
-        @click="exec('table.deleteRow')"
-      >
-        ✕行
-      </button>
-      <div class="bubble-menu-divider"></div>
-      <button
-        class="bubble-menu-btn"
-        title="切换表头列"
-        :disabled="!can('table.toggleHeaderColumn')"
-        @click="exec('table.toggleHeaderColumn')"
-      >
-        ⤓头列
-      </button>
-      <button
-        class="bubble-menu-btn"
-        title="切换表头行"
-        :disabled="!can('table.toggleHeaderRow')"
-        @click="exec('table.toggleHeaderRow')"
-      >
-        ⤓头行
-      </button>
-      <div class="bubble-menu-divider"></div>
-      <button
-        class="bubble-menu-btn"
-        title="列左对齐（:---）"
-        :disabled="!can('table.setColumnAlign.left')"
-        @click="exec('table.setColumnAlign.left')"
-      >
-        左齐
-      </button>
-      <button
-        class="bubble-menu-btn"
-        title="列居中对齐（:---:）"
-        :disabled="!can('table.setColumnAlign.center')"
-        @click="exec('table.setColumnAlign.center')"
-      >
-        中齐
-      </button>
-      <button
-        class="bubble-menu-btn"
-        title="列右对齐（---:）"
-        :disabled="!can('table.setColumnAlign.right')"
-        @click="exec('table.setColumnAlign.right')"
-      >
-        右齐
-      </button>
-      <button
-        class="bubble-menu-btn"
-        title="清除列对齐"
-        :disabled="!can('table.setColumnAlign.none')"
-        @click="exec('table.setColumnAlign.none')"
-      >
-        清齐
-      </button>
-      <div class="bubble-menu-divider"></div>
-      <button
-        class="bubble-menu-btn"
-        title="合并选中的单元格"
-        :disabled="!can('table.mergeCells')"
-        @click="exec('table.mergeCells')"
-      >
-        合并
-      </button>
-      <button
-        class="bubble-menu-btn"
-        title="拆分当前合并单元格"
-        :disabled="!can('table.splitCell')"
-        @click="exec('table.splitCell')"
-      >
-        拆分
-      </button>
+      <template v-for="(group, groupIndex) in tableBarGroups" :key="groupIndex">
+        <div v-if="groupIndex > 0" class="bubble-menu-divider"></div>
+        <button
+          v-for="btn in group"
+          :key="btn.commandId"
+          class="bubble-menu-btn"
+          :class="{ 'bubble-menu-btn--danger': btn.danger }"
+          :title="btn.title"
+          :aria-label="btn.title"
+          :data-command-id="btn.commandId"
+          :disabled="!can(btn.commandId)"
+          @click="exec(btn.commandId)"
+        >
+          <CommandIcon :icon="tableBarIcon(btn.commandId)" />
+        </button>
+      </template>
     </div>
 
     <!-- 链接输入区 -->
@@ -231,6 +131,7 @@
 import { computed, ref, reactive, nextTick, onBeforeUnmount, onMounted } from 'vue';
 import type { Editor as TiptapEditor } from '@tiptap/vue-3';
 import { BUBBLE_MENU_AI_COMMANDS, canRunTableCommand } from '../tiptap/editor-commands';
+import { getCommand } from '../../../commands/registry';
 import CommandIcon from '../../CommandIcon.vue';
 import { useAiConfigStore } from '../../../stores/aiConfig';
 import { useSettingsStore } from '../../../stores/settings';
@@ -323,6 +224,44 @@ onBeforeUnmount(() => {
 
 // 表格命令可用性判断（依赖光标位于单元格内）
 const can = (commandId: string): boolean => canRunTableCommand(props.editor, commandId);
+
+interface TableBarCommand {
+  commandId: string;
+  title: string;
+  danger?: boolean;
+}
+
+/** 表格悬浮工具条分组：与工具栏「表格」菜单同一批命令，图标统一取自命令注册表。 */
+const tableBarGroups: TableBarCommand[][] = [
+  [
+    { commandId: 'table.addColumnBefore', title: '在左侧插入列' },
+    { commandId: 'table.addColumnAfter', title: '在右侧插入列' },
+    { commandId: 'table.deleteColumn', title: '删除当前列', danger: true },
+  ],
+  [
+    { commandId: 'table.addRowBefore', title: '在上方插入行' },
+    { commandId: 'table.addRowAfter', title: '在下方插入行' },
+    { commandId: 'table.deleteRow', title: '删除当前行', danger: true },
+  ],
+  [
+    { commandId: 'table.toggleHeaderRow', title: '切换表头行' },
+    { commandId: 'table.toggleHeaderColumn', title: '切换表头列' },
+  ],
+  [
+    { commandId: 'table.setColumnAlign.left', title: '列左对齐（:---）' },
+    { commandId: 'table.setColumnAlign.center', title: '列居中对齐（:---:）' },
+    { commandId: 'table.setColumnAlign.right', title: '列右对齐（---:）' },
+    { commandId: 'table.setColumnAlign.none', title: '清除列对齐' },
+  ],
+  [
+    { commandId: 'table.mergeCells', title: '合并选中的单元格' },
+    { commandId: 'table.splitCell', title: '拆分当前合并单元格' },
+  ],
+];
+
+function tableBarIcon(commandId: string): string {
+  return getCommand(commandId)?.icon ?? '';
+}
 
 // 链接输入相关
 const showLinkInput = ref(false);
@@ -440,10 +379,10 @@ defineExpose({
 }
 
 .bubble-menu-table-bar .bubble-menu-btn {
-  width: auto;
+  width: 28px;
   height: 28px;
-  padding: 0 6px;
-  font-size: 12px;
+  padding: 0;
+  font-size: 17px;
 }
 
 .bubble-menu-btn:disabled {
