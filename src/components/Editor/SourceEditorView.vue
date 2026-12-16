@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useSettingsStore } from '../../stores/settings';
 import { centeredScrollTop } from './typewriter-scroll';
 import { useTypewriterScroll } from './use-typewriter-scroll';
+import { useSourceSearch } from './useSourceSearch';
+import SearchBar from './SearchBar.vue';
 
 const props = defineProps<{
   content: string;
@@ -17,6 +19,7 @@ const emit = defineEmits<{
 const settingsStore = useSettingsStore();
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
 const gutterRef = ref<HTMLElement | null>(null);
+const searchBarRef = ref<InstanceType<typeof SearchBar> | null>(null);
 
 // 当前行高亮：用等宽镜像测量光标所在「视觉行」的实际位置。
 // textarea 里长行会自动折行，按「逻辑行号 × 行高」推算会每折一行就多偏一行，
@@ -39,6 +42,32 @@ const highlightStyle = computed<Record<string, string>>(() => ({
 }));
 // 有选区时隐藏当前行灰底，让选区背景自己显示。
 const hasSelection = ref(false);
+
+// ── 查找 / 替换（源码模式）──────────────────────────────────
+const {
+  isSearchVisible,
+  searchMatchCount,
+  searchCurrentIndex,
+  searchRegexError,
+  onSearchQuery,
+  onSearchCaseSensitive,
+  onSearchUseRegex,
+  onSearchNext,
+  onSearchPrev,
+  onSearchReplace,
+  onSearchReplaceAll,
+  openSearch,
+  closeSearch,
+} = useSourceSearch({
+  getTextarea: () => textareaRef.value,
+  getContent: () => textareaRef.value?.value ?? '',
+  onContentChange: (content) => emit('update-content', content),
+  onBeforeNavigate: () => typewriter.suppress(420),
+  onAfterNavigate: (line: number) => {
+    // 搜索跳转用 gotoLine，focus=false 不抢搜索框焦点
+    gotoLine(line, undefined, undefined, false);
+  },
+});
 
 // ── 打字机滚动（源码模式）────────────────────────────────────
 // textarea 无法按「任意位置」取矩形，只能按行号 × 行高推算，因此行高必须与
@@ -108,8 +137,9 @@ function handleInput(event: Event) {
   emitCursor();
 }
 
-/** 用镜像节点量出光标所在视觉行的顶部和行高（含折行）。 */
-function measureCaretLine() {
+/** 用镜像节点量出光标所在视觉行的顶部和行高（含折行）。
+ *  pos 缺省时读 ta.selectionStart（聚焦时可靠）；跳转时直接传入位置。 */
+function measureCaretLine(pos?: number) {
   const ta = textareaRef.value;
   const mirror = caretMirrorRef.value;
   if (!ta || !mirror) return;
@@ -117,8 +147,8 @@ function measureCaretLine() {
   const style = getComputedStyle(ta);
   sourcePaddingInline.value = parseFloat(style.paddingLeft) || 16;
   sourceScrollTop.value = ta.scrollTop;
-  const pos = ta.selectionStart;
-  const before = ta.value.slice(0, pos);
+  const p = pos ?? ta.selectionStart;
+  const before = ta.value.slice(0, p);
   currentLine.value = before.split('\n').length;
 
   // 镜像必须跟 textarea 使用相同的字体、字距、行高、内边距和可用宽度，
@@ -160,12 +190,28 @@ function measureCaretLine() {
   });
 }
 
-function syncScroll() {
+// gotoLine 程序化滚动时，@scroll 事件会用过期的 selectionStart 覆盖 currentLine，
+// 用标志位跳过这次 scroll 事件里的 measureCaretLine。
+let skipScrollMeasure = false;
+
+function onScroll() {
+  if (skipScrollMeasure) {
+    skipScrollMeasure = false;
+    const ta = textareaRef.value;
+    if (!ta) return;
+    if (gutterRef.value) gutterRef.value.scrollTop = ta.scrollTop;
+    sourceScrollTop.value = ta.scrollTop;
+    return;
+  }
+  syncScroll();
+}
+
+function syncScroll(pos?: number) {
   const ta = textareaRef.value;
   if (!ta) return;
   if (gutterRef.value) gutterRef.value.scrollTop = ta.scrollTop;
   sourceScrollTop.value = ta.scrollTop;
-  measureCaretLine();
+  measureCaretLine(typeof pos === 'number' ? pos : undefined);
 }
 
 function syncSourceMetrics() {
@@ -299,7 +345,7 @@ function applyInitialCursor() {
 // 「跳转到行」（源码模式）：把光标放到目标行，并让该行落在可视区约 40% 高度处。
 // 传入 column / matchLen 时直接选中命中词（跨文件搜索结果跳转）；不传则落在行首。
 // 行高/内边距从 textarea 计算样式读取，避免与模板里的 1.75rem / 1rem 重复硬编码。
-function gotoLine(line: number, column?: number, matchLen?: number) {
+function gotoLine(line: number, column?: number, matchLen?: number, focus = true) {
   const ta = textareaRef.value;
   if (!ta || !line || line < 1) return;
   // 跳转落点由这里决定（40% 高度），打字机滚动让位
@@ -320,16 +366,19 @@ function gotoLine(line: number, column?: number, matchLen?: number) {
   const selectionStart = offset + startPrefix.length;
   const selectionEnd = selectionStart + hitText.length;
 
-  ta.focus({ preventScroll: true });
+  if (focus) ta.focus({ preventScroll: true });
   ta.setSelectionRange(selectionStart, selectionEnd);
   currentLine.value = target + 1;
 
   const targetOffset = ta.clientHeight * 0.4;
-  measureCaretLine();
+  measureCaretLine(selectionStart);
   requestAnimationFrame(() => {
+    skipScrollMeasure = true;
     const maxScroll = Math.max(0, ta.scrollHeight - ta.clientHeight);
     ta.scrollTop = Math.max(0, Math.min(caretVisualTop.value - targetOffset, maxScroll));
-    syncScroll();
+    syncScroll(selectionStart);
+    // 兜底：scrollTop 未变化时 scroll 事件不触发，用 setTimeout 复位标志
+    setTimeout(() => { skipScrollMeasure = false; }, 0);
   });
 
   emitCursor();
@@ -374,6 +423,30 @@ function deleteSelection(): boolean {
   return true;
 }
 
+/** 撤销（源码模式）：textarea 原生 undo，需先聚焦 */
+function undo() {
+  const ta = textareaRef.value;
+  if (!ta) return;
+  ta.focus({ preventScroll: true });
+  document.execCommand('undo');
+  emit('update-content', ta.value);
+  currentLine.value = ta.value.slice(0, ta.selectionStart).split('\n').length;
+  syncScroll();
+  emitCursor();
+}
+
+/** 重做（源码模式）：textarea 原生 redo */
+function redo() {
+  const ta = textareaRef.value;
+  if (!ta) return;
+  ta.focus({ preventScroll: true });
+  document.execCommand('redo');
+  emit('update-content', ta.value);
+  currentLine.value = ta.value.slice(0, ta.selectionStart).split('\n').length;
+  syncScroll();
+  emitCursor();
+}
+
 defineExpose({
   gotoLine: (line: number, column?: number, matchLen?: number) =>
     gotoLine(line, column, matchLen),
@@ -382,6 +455,13 @@ defineExpose({
   deleteSelection: () => deleteSelection(),
   getTotalLines: () => Math.max(1, props.content.split('\n').length),
   getCurrentLine: () => currentLine.value,
+  openSearch: (showReplace?: boolean) => {
+    openSearch();
+    searchBarRef.value?.setShowReplace(showReplace ?? false);
+  },
+  closeSearch,
+  undo,
+  redo,
 });
 </script>
 
@@ -417,7 +497,7 @@ defineExpose({
         placeholder="在此输入 Markdown 源码..."
         @input="handleInput"
         @keydown="handleTabKeydown"
-        @scroll="syncScroll"
+        @scroll="onScroll"
         @click="emitCursor"
         @keyup="emitCursor"
         @select="emitCursor"
@@ -426,7 +506,7 @@ defineExpose({
       <!-- 当前行高亮按镜像量出的视觉行定位，滚动/折行都跟随 textarea -->
       <div
         class="source-line-highlight-layer"
-        :class="{ 'has-selection': hasSelection }"
+        :class="{ 'has-selection': hasSelection, 'search-active': isSearchVisible }"
         :style="highlightStyle"
       />
 
@@ -437,6 +517,23 @@ defineExpose({
         aria-hidden="true"
         :style="caretMirrorStyle"
         v-text="mirrorContent"
+      />
+
+      <!-- 查找 / 替换面板 -->
+      <SearchBar
+        ref="searchBarRef"
+        :visible="isSearchVisible"
+        :match-count="searchMatchCount"
+        :current-index="searchCurrentIndex"
+        :regex-error="searchRegexError"
+        @query="onSearchQuery"
+        @case-sensitive="onSearchCaseSensitive"
+        @use-regex="onSearchUseRegex"
+        @next="onSearchNext"
+        @prev="onSearchPrev"
+        @replace="onSearchReplace"
+        @replace-all="onSearchReplaceAll"
+        @close="closeSearch"
       />
     </div>
   </div>
@@ -493,5 +590,14 @@ html.dark .source-line-highlight-layer.has-selection {
   overflow-wrap: break-word;
   word-break: normal;
   z-index: -1;
+}
+
+/* 搜索激活时当前行高亮更醒目：蓝色底 */
+.source-line-highlight-layer.search-active {
+  background-color: rgba(59, 130, 246, 0.12);
+}
+
+html.dark .source-line-highlight-layer.search-active {
+  background-color: rgba(96, 165, 250, 0.15);
 }
 </style>

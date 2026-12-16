@@ -957,6 +957,7 @@ const { startAutoCheck: startUpdateCheck } = useUpdateChecker();
 
 const { executeCommand } = useCommandDispatcher({
   editorRef: activeEditorRef,
+  sourceEditorRef: activeSourceEditorRef,
   activeViewMode,
   isSourceMode,
   handleNew: documentSession.handleNewDocument,

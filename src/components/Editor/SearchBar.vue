@@ -289,5 +289,8 @@ defineExpose({
   setShowReplace: (value: boolean) => {
     showReplace.value = value;
   },
+  focus: () => {
+    searchInputRef.value?.focus();
+  },
 });
 </script>

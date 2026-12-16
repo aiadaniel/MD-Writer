@@ -13,8 +13,16 @@ export interface EditorCommandApi {
   openSearch?: (showReplace?: boolean) => void;
 }
 
+export interface SourceEditorCommandApi {
+  openSearch?: (showReplace?: boolean) => void;
+  undo?: () => void;
+  redo?: () => void;
+}
+
 export interface CommandDispatcherOptions {
   editorRef: Ref<EditorCommandApi | null>;
+  /** 源码编辑器实例（源码模式下查找/替换走这里） */
+  sourceEditorRef?: Ref<SourceEditorCommandApi | null>;
   activeViewMode: Ref<ViewMode>;
   isSourceMode: Ref<boolean>;
   handleNew: () => void | Promise<void>;
@@ -136,6 +144,19 @@ export function useCommandDispatcher(options: CommandDispatcherOptions) {
       return true;
     }
 
+    // ── 源码模式下的编辑器命令路由 ──
+    // undo/redo 在源码模式下走 textarea 原生能力，其余 editor 命令不适用
+    if (isSourceMode.value && activeViewMode.value === 'editor') {
+      if (commandId === 'editor.undo') {
+        options.sourceEditorRef?.value?.undo?.();
+        return true;
+      }
+      if (commandId === 'editor.redo') {
+        options.sourceEditorRef?.value?.redo?.();
+        return true;
+      }
+    }
+
     if (command.scope === 'editor') {
       if (source === 'shortcut' && !canRunEditorShortcut()) {
         return false;
@@ -181,13 +202,21 @@ export function useCommandDispatcher(options: CommandDispatcherOptions) {
         await options.copyToWechat();
         return true;
       case 'edit.find':
-        if (activeViewMode.value === 'editor' && !isSourceMode.value) {
+        if (activeViewMode.value === 'editor') {
+          if (isSourceMode.value) {
+            options.sourceEditorRef?.value?.openSearch?.(false);
+            return true;
+          }
           editorRef.value?.openSearch?.(false);
           return true;
         }
         return false;
       case 'edit.replace':
-        if (activeViewMode.value === 'editor' && !isSourceMode.value) {
+        if (activeViewMode.value === 'editor') {
+          if (isSourceMode.value) {
+            options.sourceEditorRef?.value?.openSearch?.(true);
+            return true;
+          }
           editorRef.value?.openSearch?.(true);
           return true;
         }
