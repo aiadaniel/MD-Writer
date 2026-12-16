@@ -73,6 +73,8 @@ export interface CommandDispatcherOptions {
   isAiAvailable?: () => boolean;
   /** 打开跨文件全文搜索面板（侧栏搜索页签）。 */
   openWorkspaceSearch: () => void;
+  /** 打开图片管理视图（图床上传记录列表）。 */
+  openImageManager: () => void;
 }
 
 export function useCommandDispatcher(options: CommandDispatcherOptions) {
@@ -226,6 +228,9 @@ export function useCommandDispatcher(options: CommandDispatcherOptions) {
       }
       case 'edit.commandPalette':
         options.openCommandPalette();
+        return true;
+      case 'view.imageManager':
+        options.openImageManager();
         return true;
       case 'view.toggleSidebar':
         options.toggleSidebar();

@@ -51,6 +51,7 @@ function createDispatcher() {
   const openGotoLine = vi.fn();
   const openLinkDialog = vi.fn();
   const openWorkspaceSearch = vi.fn();
+  const openImageManager = vi.fn();
   const insertPlainText = vi.fn(async () => true);
   const copySelection = vi.fn(async () => true);
   const cutSelection = vi.fn(async () => true);
@@ -95,6 +96,7 @@ function createDispatcher() {
     openGotoLine,
     openLinkDialog,
     openWorkspaceSearch,
+    openImageManager,
     insertPlainText,
     copySelection,
     cutSelection,
@@ -287,6 +289,7 @@ describe('useCommandDispatcher', () => {
       openGotoLine: vi.fn(),
       openLinkDialog: vi.fn(),
       openWorkspaceSearch: vi.fn(),
+      openImageManager: vi.fn(),
       insertPlainText: vi.fn(async () => true),
       copySelection: vi.fn(async () => true),
       cutSelection: vi.fn(async () => true),
@@ -341,6 +344,7 @@ describe('useCommandDispatcher', () => {
       openGotoLine: vi.fn(),
       openLinkDialog: vi.fn(),
       openWorkspaceSearch: vi.fn(),
+      openImageManager: vi.fn(),
       insertPlainText: vi.fn(async () => true),
       copySelection: vi.fn(async () => true),
       cutSelection: vi.fn(async () => true),

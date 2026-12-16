@@ -736,6 +736,16 @@ export const COMMANDS: CommandDefinition[] = [
     palette: true,
   },
   {
+    id: 'view.imageManager',
+    title: '图片管理',
+    description: '打开图片管理视图：查看、筛选、删除已上传到图床的图片',
+    icon: '🖼️',
+    scope: 'app',
+    group: 'view',
+    menuSection: 'view',
+    palette: true,
+  },
+  {
     id: 'editor.foldAll',
     title: '收起全部标题',
     description: '折叠文档中所有标题下的内容',
@@ -984,6 +994,8 @@ export const WINDOW_TITLEBAR_MENUS: Array<{
       'edit.pastePlainText',
       'edit.gotoLine',
       'edit.commandPalette',
+      'separator',
+      'view.imageManager',
     ],
   },
   {

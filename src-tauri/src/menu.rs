@@ -215,6 +215,8 @@ fn build_menu(
                 true,
                 palette_accel.as_deref(),
             )?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, "view.imageManager", "图片管理", true, None::<&str>)?,
         ],
     )?;
 

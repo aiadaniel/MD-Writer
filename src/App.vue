@@ -24,6 +24,7 @@ const ImagePreviewView = defineAsyncComponent(() => import('./components/Editor/
 const ShortcutsModal = defineAsyncComponent(() => import('./components/Editor/ShortcutsModal.vue'));
 const AboutModal = defineAsyncComponent(() => import('./components/AboutModal.vue'));
 const HistoryPanel = defineAsyncComponent(() => import('./components/History/HistoryPanel.vue'));
+const ImageManagerView = defineAsyncComponent(() => import('./components/Editor/ImageManagerView.vue'));
 import { message as showDialogMessage } from './services/tauri/dialog';
 import { importDocumentImage } from './services/tauri/document';
 import Sidebar from './components/Editor/Sidebar.vue';
@@ -792,6 +793,15 @@ const windowSession = useAppWindowSession({
 });
 
 const isAboutModalOpen = ref(false);
+/** 图片管理浮层（编辑菜单 → 图片管理）。 */
+const isImageManagerOpen = ref(false);
+
+/** 图片管理浮层打开时 Esc 关闭（window 级监听，浮层内焦点在哪都能退出）。 */
+function handleImageManagerKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && isImageManagerOpen.value) {
+    isImageManagerOpen.value = false;
+  }
+}
 
 // ── 历史版本面板 ──────────────────────────────────────────────
 const isHistoryPanelOpen = ref(false);
@@ -966,6 +976,9 @@ const { executeCommand } = useCommandDispatcher({
   toggleSourceMode: onToggleSource,
   toggleToolbar: () => settingsStore.updateSetting('toolbarVisible', !settings.value.toolbarVisible),
   openSettings: () => settingsStore.openModal(),
+  openImageManager: () => {
+    isImageManagerOpen.value = true;
+  },
   openCommandPalette,
   openShortcuts: openShortcutsModal,
   openGotoLine,
@@ -1063,6 +1076,7 @@ useMenuEvents(async (commandId) => {
 });
 
 onMounted(async () => {
+  window.addEventListener('keydown', handleImageManagerKeydown);
   // 字体枚举（macOS 上首次可达数百 ms）后台预取并缓存，
   // 打开设置面板时直接命中，避免首开同步等待 IPC。
   prefetchSystemFonts();
@@ -1085,6 +1099,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', handleImageManagerKeydown);
   workspaceSession.cleanup();
   windowSession.cleanup();
   stopWatchingMenuShortcuts();
@@ -1344,6 +1359,27 @@ onUnmounted(() => {
       :image-url="imagePreviewUrl || ''"
       @close="closeFullscreenPreview"
     />
+
+    <!-- 图片管理浮层：编辑菜单 / 命令面板触发，Esc 或点击遮罩关闭 -->
+    <div
+      v-if="isImageManagerOpen"
+      class="image-manager-overlay"
+      @click.self="isImageManagerOpen = false"
+    >
+      <div class="image-manager-panel">
+        <div class="image-manager-panel-header">
+          <span class="image-manager-panel-title">图片管理</span>
+          <button
+            class="image-manager-panel-close"
+            title="关闭 (Esc)"
+            @click="isImageManagerOpen = false"
+          >
+            ✕
+          </button>
+        </div>
+        <ImageManagerView :root-folder="rootFolder" />
+      </div>
+    </div>
   </div>
 </template>
 
@@ -1351,6 +1387,66 @@ onUnmounted(() => {
 /* 多标签面板：每个标签一个绝对定位层，非活动项用 visibility 隐藏。
  * 不用 display:none —— 那会让 ProseMirror 的坐标/滚动测量全部失效，
  * 切回来要重新测量，滚动位置也会丢。visibility 保留布局，切回即原样。 */
+/* 图片管理浮层：遮罩 + 居中面板，点击遮罩或 Esc 关闭 */
+.image-manager-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--overlay-scrim, rgba(0, 0, 0, 0.35));
+}
+
+.image-manager-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(960px, calc(100vw - 48px));
+  height: min(720px, calc(100vh - 48px));
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  background-color: var(--bg-color);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+}
+
+.image-manager-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.image-manager-panel-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-color);
+}
+
+.image-manager-panel-close {
+  border: none;
+  border-radius: 8px;
+  padding: 4px 10px;
+  background: transparent;
+  color: var(--muted-color);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.image-manager-panel-close:hover {
+  background-color: var(--hover-bg, rgba(127, 127, 127, 0.12));
+  color: var(--text-color);
+}
+
+.image-manager-panel :deep(.img-mgr) {
+  flex: 1;
+  overflow-y: auto;
+  height: auto;
+  max-width: none;
+  margin: 0;
+}
+
 .tab-pane {
   position: absolute;
   inset: 0;
