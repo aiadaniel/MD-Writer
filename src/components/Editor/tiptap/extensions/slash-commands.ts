@@ -25,7 +25,7 @@ export const slashCommandItems: SlashCommandItem[] = [
   {
     title: '段落',
     description: '普通文本段落',
-    icon: '¶',
+    icon: 'svg:paragraph',
     category: '基础',
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setParagraph().run();
@@ -34,7 +34,7 @@ export const slashCommandItems: SlashCommandItem[] = [
   {
     title: '标题 1',
     description: '大标题',
-    icon: 'H1',
+    icon: 'svg:heading-1',
     category: '标题',
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setHeading({ level: 1 }).run();
@@ -43,7 +43,7 @@ export const slashCommandItems: SlashCommandItem[] = [
   {
     title: '标题 2',
     description: '中标题',
-    icon: 'H2',
+    icon: 'svg:heading-2',
     category: '标题',
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setHeading({ level: 2 }).run();
@@ -52,7 +52,7 @@ export const slashCommandItems: SlashCommandItem[] = [
   {
     title: '标题 3',
     description: '小标题',
-    icon: 'H3',
+    icon: 'svg:heading-3',
     category: '标题',
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setHeading({ level: 3 }).run();
@@ -62,7 +62,7 @@ export const slashCommandItems: SlashCommandItem[] = [
   {
     title: '无序列表',
     description: '项目符号列表',
-    icon: '•',
+    icon: 'svg:bullet-list',
     category: '列表',
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).toggleBulletList().run();
@@ -71,7 +71,7 @@ export const slashCommandItems: SlashCommandItem[] = [
   {
     title: '有序列表',
     description: '编号列表',
-    icon: '1.',
+    icon: 'svg:ordered-list',
     category: '列表',
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).toggleOrderedList().run();
@@ -80,7 +80,7 @@ export const slashCommandItems: SlashCommandItem[] = [
   {
     title: '任务列表',
     description: '待办事项清单',
-    icon: '☐',
+    icon: 'svg:task-list',
     category: '列表',
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).toggleTaskList().run();
@@ -90,7 +90,7 @@ export const slashCommandItems: SlashCommandItem[] = [
   {
     title: '引用',
     description: '块引用',
-    icon: '❝',
+    icon: 'svg:quote',
     category: '块',
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setBlockquote().run();
@@ -99,7 +99,7 @@ export const slashCommandItems: SlashCommandItem[] = [
   {
     title: '代码块',
     description: '语法高亮代码',
-    icon: '<>',
+    icon: 'svg:code-block',
     category: '块',
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setCodeBlock().run();
@@ -108,7 +108,7 @@ export const slashCommandItems: SlashCommandItem[] = [
   {
     title: '分割线',
     description: '水平分割线',
-    icon: '—',
+    icon: 'svg:horizontal-rule',
     category: '块',
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setHorizontalRule().run();
@@ -117,7 +117,7 @@ export const slashCommandItems: SlashCommandItem[] = [
   {
     title: '表格',
     description: '3×3 表格',
-    icon: '⊞',
+    icon: 'svg:table',
     category: '块',
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range)
@@ -129,7 +129,7 @@ export const slashCommandItems: SlashCommandItem[] = [
   {
     title: '数学公式',
     description: 'LaTeX 数学公式',
-    icon: '∑',
+    icon: 'svg:math',
     category: '高级',
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range)
@@ -140,7 +140,7 @@ export const slashCommandItems: SlashCommandItem[] = [
   {
     title: 'Mermaid 图表',
     description: '流程图/时序图',
-    icon: '◈',
+    icon: 'svg:mermaid',
     category: '高级',
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range)
@@ -151,7 +151,7 @@ export const slashCommandItems: SlashCommandItem[] = [
   {
     title: '提示框',
     description: 'Callout 提示块',
-    icon: 'ⓘ',
+    icon: 'svg:callout',
     category: '高级',
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range)
@@ -166,7 +166,7 @@ export const slashCommandItems: SlashCommandItem[] = [
   {
     title: '脚注',
     description: '脚注定义块，正文用 [^标签] 引用',
-    icon: '*',
+    icon: 'svg:footnote',
     category: '高级',
     command: ({ editor, range }) => {
       // 标签按文档已有脚注数量递增，避免重名
@@ -188,7 +188,7 @@ export const slashCommandItems: SlashCommandItem[] = [
   {
     title: '缩写',
     description: '插入 *[标签]: 全称 定义行，敲入全称后转为缩写定义块',
-    icon: 'Abbr',
+    icon: 'svg:abbreviation',
     category: '高级',
     command: ({ editor, range }) => {
       // 选中文本优先作标签；没有选中时用默认 HTML；敲入全称后由

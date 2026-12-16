@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import CommandIcon from '../CommandIcon.vue';
 import { useSettingsStore } from '../../stores/settings';
 import {
   resolveGroups,
@@ -312,7 +313,7 @@ function closeAddMenu() {
               @drop="onDrop(group.id, index)"
               @dragend="onDragEnd"
             >
-              <span v-if="btn.icon" class="ts-chip-icon">{{ btn.icon }}</span>
+              <CommandIcon v-if="btn.icon" class="ts-chip-icon" :icon="btn.icon" />
               <span class="ts-chip-label">{{ btn.title }}</span>
             </div>
             <button class="ts-chip-remove" title="移除" type="button" @click="removeCommandFromGroup(btn.commandId)">×</button>
@@ -339,7 +340,7 @@ function closeAddMenu() {
                     class="ts-add-menu-item"
                     @click="addCommandToGroup(cmd.commandId, group.id); closeAddMenu()"
                   >
-                    <span v-if="cmd.icon" class="ts-chip-icon">{{ cmd.icon }}</span>
+                    <CommandIcon v-if="cmd.icon" class="ts-chip-icon" :icon="cmd.icon" />
                     <span>{{ cmd.title }}</span>
                     <span v-if="cmd.shortcutDisplay" class="ts-chip-shortcut">{{ cmd.shortcutDisplay }}</span>
                   </button>
@@ -372,7 +373,7 @@ function closeAddMenu() {
             title="添加到工具栏"
             @click="addCommandToGroup(cmd.commandId, firstGroupId)"
           >
-            <span v-if="cmd.icon" class="ts-chip-icon">{{ cmd.icon }}</span>
+            <CommandIcon v-if="cmd.icon" class="ts-chip-icon" :icon="cmd.icon" />
             <span class="ts-library-title">{{ cmd.title }}</span>
             <span v-if="cmd.shortcutDisplay" class="ts-chip-shortcut">{{ cmd.shortcutDisplay }}</span>
           </button>

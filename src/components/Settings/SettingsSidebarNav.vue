@@ -1,17 +1,19 @@
 <script setup lang="ts">
+import CommandIcon from '../CommandIcon.vue';
+
 export type SettingsTabKey = 'appearance' | 'editor' | 'ai' | 'shortcuts' | 'save' | 'export' | 'toolbar' | 'imagebed';
 
 const activeTab = defineModel<SettingsTabKey>({ required: true });
 
 const tabs: Array<{ key: SettingsTabKey; label: string; icon: string }> = [
-  { key: 'appearance', label: '外观', icon: '🎨' },
-  { key: 'editor', label: '编辑器', icon: '✏️' },
-  { key: 'toolbar', label: '工具栏', icon: '🛠️' },
-  { key: 'imagebed', label: '图床', icon: '🖼️' },
-  { key: 'ai', label: 'AI', icon: '✨' },
-  { key: 'shortcuts', label: '快捷键', icon: '⌨️' },
-  { key: 'save', label: '保存', icon: '💾' },
-  { key: 'export', label: '导出', icon: '📤' },
+  { key: 'appearance', label: '外观', icon: 'svg:appearance' },
+  { key: 'editor', label: '编辑器', icon: 'svg:editor-tab' },
+  { key: 'toolbar', label: '工具栏', icon: 'svg:toggle-toolbar' },
+  { key: 'imagebed', label: '图床', icon: 'svg:imagebed' },
+  { key: 'ai', label: 'AI', icon: 'svg:sparkles' },
+  { key: 'shortcuts', label: '快捷键', icon: 'svg:keyboard' },
+  { key: 'save', label: '保存', icon: 'svg:save' },
+  { key: 'export', label: '导出', icon: 'svg:export-tab' },
 ];
 </script>
 
@@ -29,7 +31,7 @@ const tabs: Array<{ key: SettingsTabKey; label: string; icon: string }> = [
       "
       @click="activeTab = tab.key"
     >
-      <span>{{ tab.icon }}</span>
+      <CommandIcon class="settings-nav-icon" :icon="tab.icon" />
       <span>{{ tab.label }}</span>
     </button>
   </nav>
@@ -69,5 +71,11 @@ const tabs: Array<{ key: SettingsTabKey; label: string; icon: string }> = [
 
 .settings-nav-btn:hover {
   background: var(--hover-bg);
+}
+
+.settings-nav-icon {
+  flex-shrink: 0;
+  width: 18px;
+  font-size: 15px;
 }
 </style>

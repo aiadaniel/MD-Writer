@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import CommandIcon from '../CommandIcon.vue';
 import type { ResolvedGroup, ResolvedButton } from '../../composables/useToolbarGroups';
 import { GROUP_LABELS } from '../../commands/registry';
 
@@ -86,7 +87,7 @@ function onSelect(btn: ResolvedButton) {
       aria-haspopup="menu"
       @click.stop="emit('toggle')"
     >
-      <span class="toolbar-menu-icon">{{ group.icon ?? '▾' }}</span>
+      <CommandIcon class="toolbar-menu-icon" :icon="group.icon ?? '▾'" />
       <span class="toolbar-menu-label">{{ group.name }}</span>
       <span class="toolbar-menu-caret" aria-hidden="true">▾</span>
     </button>
@@ -113,7 +114,7 @@ function onSelect(btn: ResolvedButton) {
             type="button"
             @click="onSelect(btn)"
           >
-            <span class="toolbar-menu-item-icon">{{ btn.icon ?? '•' }}</span>
+            <CommandIcon class="toolbar-menu-item-icon" :icon="btn.icon ?? '•'" />
             <span class="toolbar-menu-item-title">{{ btn.title }}</span>
             <span v-if="btn.shortcutDisplay" class="toolbar-menu-item-shortcut">
               {{ btn.shortcutDisplay }}

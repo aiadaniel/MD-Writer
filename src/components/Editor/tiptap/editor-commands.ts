@@ -24,19 +24,19 @@ export const BUBBLE_MENU_AI_COMMANDS: BubbleMenuAiCommand[] = [
   {
     id: 'ai.understand',
     title: 'AI 解析',
-    icon: '🔍',
+    icon: 'svg:understand',
     description: '说明选段在讲什么、关键概念与整体逻辑结构',
   },
   {
     id: 'ai.rewrite',
     title: '润色改写',
-    icon: '✍️',
+    icon: 'svg:rewrite',
     description: '润色、扩写、改语气，保持原意与 Markdown 格式',
   },
   {
     id: 'ai.translate',
     title: '翻译选区',
-    icon: '🌐',
+    icon: 'svg:translate',
     description: '中英互译，保持 Markdown 结构与术语一致',
   },
 ];

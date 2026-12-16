@@ -77,7 +77,7 @@
             :title="item.description"
             @click="runAiCommand(item.id)"
           >
-            <span class="bubble-menu-ai-item-icon">{{ item.icon }}</span>
+            <CommandIcon class="bubble-menu-ai-item-icon" :icon="item.icon" />
             <span class="bubble-menu-ai-item-text">
               <span class="bubble-menu-ai-item-title">{{ item.title }}</span>
               <span class="bubble-menu-ai-item-desc">{{ item.description }}</span>
@@ -231,6 +231,7 @@
 import { computed, ref, reactive, nextTick, onBeforeUnmount, onMounted } from 'vue';
 import type { Editor as TiptapEditor } from '@tiptap/vue-3';
 import { BUBBLE_MENU_AI_COMMANDS, canRunTableCommand } from '../tiptap/editor-commands';
+import CommandIcon from '../../CommandIcon.vue';
 import { useAiConfigStore } from '../../../stores/aiConfig';
 import { useSettingsStore } from '../../../stores/settings';
 

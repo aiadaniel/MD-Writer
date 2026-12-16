@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { formatShortcutDisplay } from '../../utils/shortcuts';
+import CommandIcon from '../CommandIcon.vue';
 import type { CommandPaletteCommand } from './command-palette-types';
 
 defineProps<{
@@ -23,7 +24,7 @@ const emit = defineEmits<{
       @click="emit('execute', command)"
       @mouseenter="emit('select', index)"
     >
-      <div class="command-item-icon">{{ command.icon }}</div>
+      <div class="command-item-icon"><CommandIcon :icon="command.icon" /></div>
       <div class="command-item-content">
         <div class="command-item-title">{{ command.title }}</div>
         <div v-if="command.shortcut" class="command-item-shortcut">

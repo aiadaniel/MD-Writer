@@ -16,7 +16,7 @@
           @mouseenter="selectedIndex = flatIndex(gIdx, idx)"
           @click="selectItem(flatIndex(gIdx, idx))"
         >
-          <span class="mk-slash-menu-icon">{{ item.icon }}</span>
+          <CommandIcon class="mk-slash-menu-icon" :icon="item.icon" />
           <div class="mk-slash-menu-text">
             <div class="mk-slash-menu-title">{{ item.title }}</div>
             <div class="mk-slash-menu-desc">{{ item.description }}</div>
@@ -30,6 +30,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, nextTick } from 'vue';
+import CommandIcon from '../../CommandIcon.vue';
 import type { SlashCommandItem } from '../tiptap/extensions/slash-commands';
 
 const props = defineProps<{

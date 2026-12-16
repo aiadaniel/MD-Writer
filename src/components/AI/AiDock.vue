@@ -13,6 +13,7 @@ import { basename } from '../../utils/path';
 import type { AppEditorExpose } from '../../composables/useAppEditorState';
 import type { AiChatMessage, AiMessageDto } from '../../services/tauri/ai';
 import { writeText } from '../../services/tauri/clipboard';
+import CommandIcon from '../CommandIcon.vue';
 
 const props = defineProps<{
   editorRef: AppEditorExpose | null;
@@ -70,12 +71,12 @@ const triggerSelectedIndex = ref(0);
 const inputFieldRef = ref<HTMLTextAreaElement | null>(null);
 /** 弹窗条目：/ 命令列表。 */
 const slashItems = [
-  { id: 'ai.understand', title: '理解选区', icon: '💡', desc: '解释选中内容的含义、概念与逻辑' },
-  { id: 'ai.rewrite', title: '润色选区', icon: '✍️', desc: '润色、扩写、改语气（支持迭代）' },
-  { id: 'ai.translate', title: '翻译选区', icon: '🌐', desc: '中英互译，保持 Markdown 结构' },
-  { id: 'ai.summarize', title: '总结全文', icon: '✨', desc: '生成全文摘要与要点' },
-  { id: 'ai.outline', title: '生成大纲', icon: '📋', desc: '标题层级大纲与结构建议' },
-  { id: 'ai.audit', title: '整理工作区', icon: '🧹', desc: '扫描重复文件名与缺失图片' },
+  { id: 'ai.understand', title: '理解选区', icon: 'svg:understand', desc: '解释选中内容的含义、概念与逻辑' },
+  { id: 'ai.rewrite', title: '润色选区', icon: 'svg:rewrite', desc: '润色、扩写、改语气（支持迭代）' },
+  { id: 'ai.translate', title: '翻译选区', icon: 'svg:translate', desc: '中英互译，保持 Markdown 结构' },
+  { id: 'ai.summarize', title: '总结全文', icon: 'svg:sparkles', desc: '生成全文摘要与要点' },
+  { id: 'ai.outline', title: '生成大纲', icon: 'svg:table-of-contents', desc: '标题层级大纲与结构建议' },
+  { id: 'ai.audit', title: '整理工作区', icon: 'svg:audit', desc: '扫描重复文件名与缺失图片' },
 ];
 /** 仅作用于选区的命令：没有选中内容时给出「请先选中」提示。 */
 const SELECTION_COMMANDS = new Set(['ai.understand', 'ai.rewrite', 'ai.translate']);
@@ -1629,7 +1630,7 @@ defineExpose({ runFeature });
                       @mouseenter="triggerSelectedIndex = index"
                       @mousedown.prevent="applySlashItem(item)"
                     >
-                      <span class="ai-trigger-icon">{{ item.icon }}</span>
+                      <CommandIcon class="ai-trigger-icon" :icon="item.icon" />
                       <div class="ai-trigger-text">
                         <div class="ai-trigger-title">{{ item.title }}</div>
                         <div class="ai-trigger-desc">{{ item.desc }}</div>

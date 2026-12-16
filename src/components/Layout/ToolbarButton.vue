@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import CommandIcon from '../CommandIcon.vue';
 import { useHoverTooltip } from '../../composables/useHoverTooltip';
 
 interface Props {
@@ -64,7 +65,7 @@ function onDragStart(event: DragEvent) {
     @dragstart="onDragStart"
     @dragend="$emit('dragend'); hideTip()"
   >
-    <span v-if="icon" class="toolbar-button-icon">{{ icon }}</span>
+    <CommandIcon v-if="icon" class="toolbar-button-icon" :icon="icon" />
 
     <Teleport to="body">
       <div v-if="tipVisible" :ref="setBubble" class="toolbar-tooltip" :style="tipStyle">
