@@ -43,6 +43,8 @@ export interface ImageBedS3Provider {
   signingService: string;
   payloadHashMode: string;
   publicUrlTemplate: string;
+  /** 公网下载域名（不含协议），模板中可用 `{domain}`，如七牛空间绑定的 CDN/源站域名。 */
+  publicDomain?: string;
   acl?: string;
 }
 

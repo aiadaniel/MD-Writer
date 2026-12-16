@@ -238,6 +238,7 @@ export const useImagebedConfigStore = defineStore('imagebedConfig', {
           signingService: preset.signingService,
           payloadHashMode: preset.payloadHashMode,
           publicUrlTemplate: preset.publicUrlTemplate,
+          publicDomain: '',
         },
       });
     },

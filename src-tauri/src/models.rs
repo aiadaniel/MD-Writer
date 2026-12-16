@@ -755,6 +755,8 @@ pub struct ImageBedS3Provider {
     pub signing_service: String,
     pub payload_hash_mode: String,
     pub public_url_template: String,
+    /// 公网下载域名（不含协议，如七牛空间绑定的 CDN/源站域名），模板中可用 `{domain}`。
+    pub public_domain: String,
     pub acl: Option<String>,
 }
 

@@ -32,12 +32,25 @@ const selectedPreset = computed<ImageBedPreset | null>(() => {
   return store.presetById(selectedProvider.value.presetId) ?? null;
 });
 
-/** Bucket 字段提示：腾讯云 COS 桶名须带 APPID 后缀，其余走通用提示。 */
+/** 七牛云预设：下载域名走空间绑定的 CDN/源站域名，且不支持私有桶。 */
+const isQiniuPreset = computed(() => selectedPreset.value?.presetId === 'qiniu-kodo');
+
+/** Bucket 字段提示：腾讯云 COS 桶名须带 APPID 后缀，七牛填 S3 空间名，其余走通用提示。 */
 const bucketHint = computed(() => {
+  if (isQiniuPreset.value) {
+    return '填七牛「S3 空间名」（控制台 空间概览 查看），不等于存储空间名；不存在时上传会自动创建';
+  }
   if (selectedPreset.value?.presetId === 'cos-tencent') {
     return 'Bucket 名须带 APPID 后缀（自定义名称-APPID）';
   }
   return '不存在时上传会自动创建';
+});
+
+const publicUrlHint = computed(() => {
+  if (isQiniuPreset.value) {
+    return '模板 https://{domain}/{key}，{domain} 取自上方下载域名；不要改回 qiniucs.com 端点（不支持匿名访问）';
+  }
+  return '支持 {bucket} {region} {key} 占位符';
 });
 
 const global = computed(() => store.config.global);
@@ -385,6 +398,9 @@ function updateGlobal(patch: Partial<typeof global.value>) {
       <span v-if="selectedPreset?.note" class="imagebed-hint imagebed-preset-note">
         {{ selectedPreset.note }}
       </span>
+      <div v-if="isQiniuPreset" class="imagebed-alert" role="alert">
+        <strong>不支持私有桶：</strong>七牛空间的访问控制必须设为「公开」。私有空间需要七牛自有签名下载（非 S3 兼容协议），上传后的图片将无法显示或回读。
+      </div>
 
       <!-- S3 配置 -->
       <div class="imagebed-row">
@@ -452,6 +468,18 @@ function updateGlobal(patch: Partial<typeof global.value>) {
           {{ credentialHint }}
         </span>
       </div>
+      <div v-if="isQiniuPreset" class="imagebed-row">
+        <label class="imagebed-label">下载域名</label>
+        <input
+          :value="selectedProvider.s3.publicDomain ?? ''"
+          @input="(e) => store.updateProviderS3(selectedProvider!.id, { publicDomain: inputValue(e) })"
+          class="imagebed-input"
+          placeholder="img.example.com"
+        />
+        <span class="imagebed-hint warn">
+          空间绑定的 CDN/源站域名（不要填 S3 Endpoint；测试域名仅 30 天有效）
+        </span>
+      </div>
       <div class="imagebed-row">
         <label class="imagebed-label">公网 URL 模板</label>
         <input
@@ -460,7 +488,7 @@ function updateGlobal(patch: Partial<typeof global.value>) {
           class="imagebed-input"
           :placeholder="selectedPreset?.publicUrlTemplate || 'https://{bucket}.{endpoint}/{key}'"
         />
-        <span class="imagebed-hint">支持 {bucket} {region} {key} 占位符</span>
+        <span class="imagebed-hint" :class="{ warn: isQiniuPreset }">{{ publicUrlHint }}</span>
       </div>
       <div class="imagebed-row">
         <label class="imagebed-label">Path Style</label>
@@ -551,6 +579,17 @@ function updateGlobal(patch: Partial<typeof global.value>) {
   padding: 8px 12px;
   border-radius: 8px;
   background: var(--bg-secondary);
+  line-height: 1.6;
+}
+
+/** 能力限制警示条（如七牛不支持私有桶）：配置时醒目提示。 */
+.imagebed-alert {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border-left: 3px solid #d97706;
+  background: var(--bg-secondary);
+  color: var(--text-color);
+  font-size: 12.5px;
   line-height: 1.6;
 }
 

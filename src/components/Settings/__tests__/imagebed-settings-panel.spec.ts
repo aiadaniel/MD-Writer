@@ -90,6 +90,38 @@ describe('图床设置面板：本地端点开关', () => {
   });
 });
 
+describe('图床设置面板：七牛云预设提示', () => {
+  it('选中七牛 Provider 时明确提示不支持私有桶，并显示下载域名字段', async () => {
+    const { el, store } = mountPanel();
+    await nextTick();
+    store.presets.push({
+      presetId: 'qiniu-kodo',
+      displayName: '七牛云 Kodo',
+      scheme: 'https',
+      endpoint: 's3.{region}.qiniucs.com',
+      region: 'cn-east-1',
+      pathStyle: true,
+      signingService: 's3',
+      payloadHashMode: 'sha256',
+      publicUrlTemplate: 'https://{domain}/{key}',
+      note: '仅支持公开读空间',
+    });
+    store.addProviderFromPreset('qiniu-kodo', 'qiniu-1');
+    await nextTick();
+
+    const items = el.querySelectorAll('.imagebed-provider-item');
+    (items[items.length - 1] as HTMLElement).dispatchEvent(
+      new MouseEvent('click', { bubbles: true }),
+    );
+    await nextTick();
+
+    expect(el.textContent).toContain('不支持私有桶');
+    expect(el.textContent).toContain('访问控制必须设为「公开」');
+    expect(el.textContent).toContain('下载域名');
+    expect(el.querySelector('input[placeholder="img.example.com"]')).toBeTruthy();
+  });
+});
+
 describe('图床设置面板：密钥链路', () => {
   beforeEach(() => {
     document.body.innerHTML = '';

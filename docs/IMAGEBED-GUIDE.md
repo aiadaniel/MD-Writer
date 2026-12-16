@@ -13,15 +13,23 @@ MD Writer 支持将图片上传到远程图床，替代默认的本地 `.images/
 
 ## S3 兼容存储
 
-支持五个内置预设：
+支持六个内置预设：
 
 | 预设 | 说明 |
 |---|---|
 | 阿里云 OSS | S3 兼容端点，2025-03-20 起新用户内地地域须绑自定义域名 |
 | 腾讯云 COS | Bucket 名为「自定义名称-APPID」格式（如 md-writer-1250000000），endpoint 地域须与桶一致 |
 | 华为 OBS | 仅 path-style，payload hash 必须 UNSIGNED-PAYLOAD |
+| 七牛云 Kodo | 仅支持公开读空间（不支持私有桶）；Bucket 填 S3 空间名，下载域名填空间绑定的 CDN/源站域名 |
 | MinIO | 自建对象存储，常为 http |
 | 通用 S3 | 兜底模板，全部字段需用户填写 |
+
+### 七牛云 Kodo 注意事项
+
+- **不支持私有桶**：空间访问控制必须设为「公开」。七牛私有空间走自有签名下载（`?e=&token=`，非 S3 兼容协议），本应用无法签名回读，私有桶里的图片上传后无法显示。配置时设置面板会显示醒目警示条。
+- **S3 空间名 ≠ 存储空间名**：空间名全局不唯一时七牛会自动分配 S3 空间名，请在控制台「空间概览」查看后填入 Bucket 字段。
+- **下载域名**：七牛 S3 端点 `*.qiniucs.com` 不支持匿名访问，公网图片必须使用空间绑定的 CDN 加速域名或自定义源站域名（新空间测试域名仅 30 天有效、每日 10GB）。在「下载域名」字段填写域名（如 `img.example.com`），公网 URL 模板保持 `https://{domain}/{key}` 即可。
+- **Region**：取值为 `cn-east-1` / `cn-east-2` / `cn-north-1` / `cn-south-1` / `us-north-1` / `ap-southeast-1~3`，不是控制台的原生区域码。
 
 ### 配置字段
 
@@ -30,7 +38,7 @@ MD Writer 支持将图片上传到远程图床，替代默认的本地 `.images/
 - **Region**：地域（如 `us-east-1`、`oss-cn-hangzhou`）
 - **Access Key ID**：非密钥，直接存配置文件
 - **Secret Access Key**：加密后存配置文件（配置文件中不含明文）。输入框失焦即自动加密保存，写成功后字段下方显示「✓ 已加密保存到配置文件」
-- **Public URL Template**：公网访问模板，支持 `{bucket}` / `{region}` / `{key}` 占位符
+- **Public URL Template**：公网访问模板，支持 `{bucket}` / `{region}` / `{key}` / `{domain}` 占位符；`{domain}` 取自「下载域名」字段（七牛预设使用）
 - **Path Style**：是否使用 path-style URL（`endpoint/bucket/key`）而非 virtual-hosted（`bucket.endpoint/key`）
 
 ### 凭据安全

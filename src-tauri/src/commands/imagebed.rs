@@ -474,6 +474,18 @@ pub fn imagebed_presets() -> &'static [ImageBedPreset] {
                 note: "OBS S3 兼容 API 要求虚拟主机风格（bucket 在 hostname）；payload hash 必须 UNSIGNED-PAYLOAD；endpoint 不得带桶名".to_string(),
             },
             ImageBedPreset {
+                preset_id: "qiniu-kodo".to_string(),
+                display_name: "七牛云 Kodo".to_string(),
+                scheme: "https".to_string(),
+                endpoint: "s3.{region}.qiniucs.com".to_string(),
+                region: "cn-east-1".to_string(),
+                path_style: true,
+                signing_service: "s3".to_string(),
+                payload_hash_mode: "sha256".to_string(),
+                public_url_template: "https://{domain}/{key}".to_string(),
+                note: "仅支持公开读空间（空间访问控制须设为「公开」）：私有空间需使用七牛签名下载，非 S3 兼容协议，本应用不支持。Bucket 填七牛「S3 空间名」（控制台「空间概览」查看，可能不等于存储空间名）；下载域名填空间绑定的 CDN/源站域名（测试域名仅 30 天有效）。区域取值为 cn-east-1 / cn-east-2 / cn-north-1 / cn-south-1 / us-north-1 / ap-southeast-1~3。".to_string(),
+            },
+            ImageBedPreset {
                 preset_id: "minio".to_string(),
                 display_name: "MinIO 自建".to_string(),
                 scheme: "http".to_string(),
@@ -546,6 +558,12 @@ fn validate_provider(provider: &ImageBedProviderConfig) -> Result<(), AppError> 
             provider.name
         )));
     }
+    if s3.public_url_template.contains("{domain}") && s3.public_domain.trim().is_empty() {
+        return Err(AppError::validation(format!(
+            "Provider「{}」未填写下载域名：公网 URL 模板使用了 {{domain}}，请填写空间绑定的公网访问域名（如七牛云空间绑定的 CDN/源站域名）",
+            provider.name
+        )));
+    }
     Ok(())
 }
 
@@ -594,6 +612,16 @@ fn obs_region_from_endpoint(endpoint: &str) -> Option<String> {
     None
 }
 
+fn normalize_public_domain(domain: &str) -> String {
+    domain
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim()
+        .trim_end_matches('/')
+        .to_string()
+}
+
 fn normalize_s3_provider(provider: &mut ImageBedProviderConfig) {
     // 预设里的默认 region（先算，避免与 provider 的可变借用冲突）
     let preset_region = preset_by_id(&provider.preset_id)
@@ -619,6 +647,7 @@ fn normalize_s3_provider(provider: &mut ImageBedProviderConfig) {
         .trim_end_matches('/')
         .to_string();
     s3.bucket = s3.bucket.trim().to_string();
+    s3.public_domain = normalize_public_domain(&s3.public_domain);
     if s3.signing_service.trim().is_empty() {
         s3.signing_service = "s3".to_string();
     }
@@ -671,6 +700,11 @@ fn normalize_s3_provider(provider: &mut ImageBedProviderConfig) {
         }
     }
 
+    // 七牛：S3 端点（*.qiniucs.com）不支持匿名访问，公网图片必须走空间绑定的
+    // 下载域名（CDN/源站域名），所以模板坏掉时不能回退到 {bucket}.{endpoint}。
+    let is_qiniu = s3.preset_id.trim() == "qiniu-kodo"
+        || provider.preset_id.trim() == "qiniu-kodo";
+
     // 模板为空或被写成含空格的坏串（`https://{bucket} {region} {key}`）时重建，
     // 让配置文件和 UI 都恢复成可用的标准模板；含 {appId} 等未知占位符的保留原样。
     let template = s3.public_url_template.trim().to_string();
@@ -679,7 +713,9 @@ fn normalize_s3_provider(provider: &mut ImageBedProviderConfig) {
         || !(template.starts_with("http://")
             || template.starts_with("https://")
             || template.starts_with("{scheme}"));
-    if template_broken && !s3.endpoint.is_empty() && !s3.bucket.is_empty() {
+    if template_broken && is_qiniu {
+        s3.public_url_template = "https://{domain}/{key}".to_string();
+    } else if template_broken && !s3.endpoint.is_empty() && !s3.bucket.is_empty() {
         s3.public_url_template = if s3.path_style {
             "{scheme}://{endpoint}/{bucket}/{key}".to_string()
         } else {
@@ -743,6 +779,7 @@ fn public_url_for(s3: &ImageBedS3Provider, key: &str) -> String {
         .replace("{endpoint}", endpoint)
         .replace("{bucket}", s3.bucket.trim())
         .replace("{region}", s3.region.trim())
+        .replace("{domain}", s3.public_domain.trim())
         .replace("{key}", key);
 
     if is_usable_public_url(&rendered) {
@@ -2030,6 +2067,7 @@ mod tests {
                 payload_hash_mode: "sha256".to_string(),
                 public_url_template: "https://{bucket}.s3.{region}.amazonaws.com/{key}"
                     .to_string(),
+                public_domain: String::new(),
                 acl: None,
             },
         }
@@ -2744,5 +2782,64 @@ mod tests {
         provider.s3.endpoint = "s3.us-east-1.amazonaws.com".to_string();
         provider.s3.scheme = "ftp".to_string();
         assert!(validate_s3_endpoint(&provider.s3, true).is_err());
+    }
+
+    #[test]
+    fn qiniu_preset_uses_s3_endpoint_and_domain_template() {
+        let preset = preset_by_id("qiniu-kodo").expect("七牛云预设应存在");
+        assert_eq!(preset.endpoint, "s3.{region}.qiniucs.com");
+        assert_eq!(preset.region, "cn-east-1");
+        assert_eq!(preset.public_url_template, "https://{domain}/{key}");
+        assert!(preset.path_style);
+        assert_eq!(preset.payload_hash_mode, "sha256");
+        assert!(
+            preset.note.contains("不支持") && preset.note.contains("私有"),
+            "预设说明必须明确提示不支持私有桶"
+        );
+    }
+
+    #[test]
+    fn normalize_qiniu_replaces_region_and_builds_domain_url() {
+        let mut provider = s3_provider("qiniu-1", "七牛云 Kodo");
+        provider.preset_id = "qiniu-kodo".to_string();
+        provider.s3.preset_id = "qiniu-kodo".to_string();
+        provider.s3.endpoint = "s3.{region}.qiniucs.com".to_string();
+        provider.s3.region = "cn-east-1".to_string();
+        provider.s3.bucket = "md-writer".to_string();
+        provider.s3.public_url_template = "https://{domain}/{key}".to_string();
+        provider.s3.public_domain = "https://img.example.com/".to_string();
+
+        normalize_s3_provider(&mut provider);
+
+        assert_eq!(provider.s3.endpoint, "s3.cn-east-1.qiniucs.com");
+        assert_eq!(provider.s3.public_domain, "img.example.com");
+        assert_eq!(
+            public_url_for(&provider.s3, "md-writer/a.png"),
+            "https://img.example.com/md-writer/a.png"
+        );
+    }
+
+    #[test]
+    fn qiniu_broken_template_rebuilds_with_domain_not_endpoint() {
+        let mut provider = s3_provider("qiniu-1", "七牛云 Kodo");
+        provider.preset_id = "qiniu-kodo".to_string();
+        provider.s3.preset_id = "qiniu-kodo".to_string();
+        provider.s3.public_url_template = "https://{bucket} {region} {key}".to_string();
+
+        normalize_s3_provider(&mut provider);
+
+        assert_eq!(provider.s3.public_url_template, "https://{domain}/{key}");
+    }
+
+    #[test]
+    fn validation_requires_public_domain_when_template_uses_domain_placeholder() {
+        let mut provider = s3_provider("qiniu-1", "七牛云 Kodo");
+        provider.s3.public_url_template = "https://{domain}/{key}".to_string();
+        assert!(
+            validate_provider(&provider).is_err(),
+            "模板使用 {{domain}} 但未填下载域名时必须报错"
+        );
+        provider.s3.public_domain = "img.example.com".to_string();
+        assert!(validate_provider(&provider).is_ok());
     }
 }
