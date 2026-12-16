@@ -9,7 +9,7 @@
 import { describe, it, expect } from 'vitest';
 import { Editor } from '@tiptap/vue-3';
 import StarterKit from '@tiptap/starter-kit';
-import { runBubbleMenuAction } from '../editor-commands';
+import { runBubbleMenuAction, executeEditorCommand } from '../editor-commands';
 
 function makeEditor(html: string) {
   return new Editor({
@@ -77,6 +77,32 @@ describe('runBubbleMenuAction: codeBlock', () => {
     const editor = makeEditor('<pre><code>x</code></pre>');
     editor.commands.setTextSelection({ from: 2, to: 3 });
     runBubbleMenuAction(editor, 'codeBlock');
+
+    const blocks = contentBlocks(editor);
+    expect(blocks[0].type.name).toBe('paragraph');
+    expect(blocks[0].textContent).toBe('x');
+    editor.destroy();
+  });
+});
+
+describe('executeEditorCommand: editor.codeBlock（工具栏与悬浮菜单同一实现）', () => {
+  it('多段落选择合并为单个代码块，段落间保留换行', () => {
+    const editor = makeEditor('<p>a1</p><p>a2</p><p>a3</p>');
+    const end = editor.state.doc.content.size - 1;
+    editor.commands.setTextSelection({ from: 1, to: end });
+    expect(executeEditorCommand(editor, 'editor.codeBlock')).toBe(true);
+
+    const blocks = contentBlocks(editor);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].type.name).toBe('codeBlock');
+    expect(blocks[0].textContent).toBe('a1\na2\na3');
+    editor.destroy();
+  });
+
+  it('已处于代码块内时还原为段落', () => {
+    const editor = makeEditor('<pre><code>x</code></pre>');
+    editor.commands.setTextSelection({ from: 2, to: 3 });
+    expect(executeEditorCommand(editor, 'editor.codeBlock')).toBe(true);
 
     const blocks = contentBlocks(editor);
     expect(blocks[0].type.name).toBe('paragraph');

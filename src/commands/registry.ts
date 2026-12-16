@@ -434,7 +434,7 @@ export const COMMANDS: CommandDefinition[] = [
     id: 'editor.codeBlock',
     title: '代码块',
     description: '切换代码块',
-    icon: 'svg:code-block',
+    icon: '{ }',
     scope: 'editor',
     group: 'block',
     defaultShortcut: 'Mod-Shift-c',

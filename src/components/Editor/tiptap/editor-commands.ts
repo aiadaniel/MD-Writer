@@ -77,6 +77,17 @@ function convertSelectionToCodeBlock(editor: TiptapEditor): boolean {
   return true;
 }
 
+/**
+ * 切换当前选区为代码块（悬浮菜单与工具栏共用同一入口）：
+ * 已处于代码块内时还原为段落，否则把跨段落选中的内容合并进单个代码块。
+ */
+function toggleCodeBlockFromSelection(editor: TiptapEditor): boolean {
+  if (editor.isActive('codeBlock')) {
+    return editor.chain().focus().setParagraph().run();
+  }
+  return convertSelectionToCodeBlock(editor);
+}
+
 type ColumnAlign = 'left' | 'center' | 'right' | null;
 
 /** 光标是否位于表格单元格内（table > row > header/cell）。 */
@@ -602,11 +613,7 @@ export function runBubbleMenuAction(
       break;
     // 转换为代码块：已在代码块内则还原为段落
     case 'codeBlock':
-      if (editor.isActive('codeBlock')) {
-        chain.setParagraph().run();
-      } else {
-        convertSelectionToCodeBlock(editor);
-      }
+      toggleCodeBlockFromSelection(editor);
       break;
     // ── 表格列/行操作（增删前自动拆分相交的合并区域）──
     case 'table.addColumnBefore': {
@@ -796,7 +803,7 @@ export function executeEditorCommand(editor: TiptapEditor | null, commandId: str
     case 'editor.blockquote':
       return chain.toggleBlockquote().run();
     case 'editor.codeBlock':
-      return chain.toggleCodeBlock().run();
+      return toggleCodeBlockFromSelection(editor);
     case 'editor.foldAll': {
       const tr = collapseAllHeadings(editor.state);
       if (tr) editor.view.dispatch(tr);

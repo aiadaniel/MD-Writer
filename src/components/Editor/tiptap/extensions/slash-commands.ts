@@ -99,7 +99,7 @@ export const slashCommandItems: SlashCommandItem[] = [
   {
     title: '代码块',
     description: '语法高亮代码',
-    icon: 'svg:code-block',
+    icon: '{ }',
     category: '块',
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setCodeBlock().run();

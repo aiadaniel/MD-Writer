@@ -44,13 +44,14 @@ describe('command registry', () => {
     expect(getMenuShortcuts({ 'export.pdf': 'Mod-Shift-p' })['export.pdf']).toBe('CmdOrCtrl+Shift+P');
   });
 
-  it('所有命令图标都指向已内联的开源 SVG（聚焦模式保留 🎯）', () => {
+  it('所有 svg: 命令图标都指向已内联的开源 SVG（聚焦模式 🎯、代码块 { } 保留字符）', () => {
     for (const command of COMMANDS) {
       if (command.icon?.startsWith('svg:')) {
         expect(resolveSvgIcon(command.icon), `${command.id} 的图标 ${command.icon} 未注册`).toBeTruthy();
       }
     }
     expect(getCommand('view.focusMode')?.icon).toBe('🎯');
+    expect(getCommand('editor.codeBlock')?.icon).toBe('{ }');
   });
 
   it('keeps command ids unique and lookupable', () => {
