@@ -13,16 +13,42 @@ MD Writer 支持将图片上传到远程图床，替代默认的本地 `.images/
 
 ## S3 兼容存储
 
-支持六个内置预设：
+支持七个内置预设：
 
 | 预设 | 说明 |
 |---|---|
+| AWS S3 | 标准 S3；新桶默认私有（Block Public Access + ACL 禁用），须配桶策略放行 `s3:GetObject` 才能公网访问；仅虚拟主机风格 |
 | 阿里云 OSS | S3 兼容端点，2025-03-20 起新用户内地地域须绑自定义域名 |
 | 腾讯云 COS | Bucket 名为「自定义名称-APPID」格式（如 md-writer-1250000000），endpoint 地域须与桶一致 |
-| 华为 OBS | 仅 path-style，payload hash 必须 UNSIGNED-PAYLOAD |
+| 华为 OBS | 仅支持虚拟主机风格，payload hash 必须 UNSIGNED-PAYLOAD |
 | 七牛云 Kodo | 仅支持公开读空间（不支持私有桶）；Bucket 填 S3 空间名，下载域名填空间绑定的 CDN/源站域名 |
 | MinIO | 自建对象存储，常为 http |
 | 通用 S3 | 兜底模板，全部字段需用户填写 |
+
+### AWS S3 注意事项
+
+- **新桶默认私有**：AWS 新建桶默认开启全部 Block Public Access 且禁用 ACL，上传成功但匿名访问 `https://{bucket}.s3.{region}.amazonaws.com/...` 会返回 403 `AccessDenied`。需在 S3 控制台「权限」关闭「阻止公共访问」，并添加存储桶策略：
+
+  ```json
+  {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "PublicReadImages",
+        "Effect": "Allow",
+        "Principal": "*",
+        "Action": "s3:GetObject",
+        "Resource": "arn:aws:s3:::你的桶名/*"
+      }
+    ]
+  }
+  ```
+
+- **自动建桶同样私有**：Bucket 不存在时应用会自动 `CreateBucket`（需要 `s3:CreateBucket` 权限），建出的桶仍带默认私有设置，需按上面配置桶策略。
+- **桶名全局唯一**：仅小写字母、数字、连字符，3–63 字符；已被其他账号占用时会报 409 `BucketAlreadyExists`，需换名。
+- **仅虚拟主机风格**：2020-09-30 后新建的桶只支持 virtual-hosted 访问，Path Style 必须关闭（保存时会强制修正）。
+- **Region 与 Endpoint 一致**：修改 Region 时面板会自动同步标准端点 `s3.{region}.amazonaws.com`；若二者不一致会收到 301 / `AuthorizationHeaderMalformed`，错误信息会附带桶的实际地域。
+- **中国区**：`amazonaws.com.cn` 为独立分区（需独立账号与备案），预设不覆盖，可用「通用 S3」手动填写 `s3.cn-north-1.amazonaws.com.cn`（区域 `cn-north-1`）。
 
 ### 七牛云 Kodo 注意事项
 
@@ -43,10 +69,8 @@ MD Writer 支持将图片上传到远程图床，替代默认的本地 `.images/
 
 ### 凭据安全
 
-- Secret Access Key 经 AES-256-GCM 加密后存入配置文件（`enc:v1:` 前缀），密钥由本机用户目录派生
-  - macOS → Keychain
-  - Windows → Credential Manager
-  - Linux → Secret Service (libsecret)
+- Secret Access Key 经 AES-256-GCM 加密后存入配置文件（`enc:v1:` 前缀），密钥由本机用户目录派生（SHA-256）
+  - 不再写入系统钥匙串，同机同用户可解密；更换机器或用户需重新填写
 - 配置文件 `~/.md-writer/imagebed-config.json` 仅含非敏感字段
 - 删除 Provider 时其加密凭据一并移除
 - 加密保存失败时面板显示「⚠ 凭据加密保存失败，暂以明文保留（原因）」，功能不中断

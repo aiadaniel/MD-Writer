@@ -122,6 +122,69 @@ describe('图床设置面板：七牛云预设提示', () => {
   });
 });
 
+describe('图床设置面板：AWS S3 预设', () => {
+  function mountAwsPanel() {
+    const mounted = mountPanel();
+    mounted.store.presets.push({
+      presetId: 's3-aws',
+      displayName: 'AWS S3',
+      scheme: 'https',
+      endpoint: 's3.{region}.amazonaws.com',
+      region: 'us-east-1',
+      pathStyle: false,
+      signingService: 's3',
+      payloadHashMode: 'sha256',
+      publicUrlTemplate: 'https://{bucket}.{endpoint}/{key}',
+      note: 'AWS 新桶默认开启 Block Public Access 且禁用 ACL',
+    });
+    mounted.store.addProviderFromPreset('s3-aws', 'aws-1');
+    return mounted;
+  }
+
+  async function selectLastProvider(el: HTMLElement) {
+    const items = el.querySelectorAll('.imagebed-provider-item');
+    (items[items.length - 1] as HTMLElement).dispatchEvent(
+      new MouseEvent('click', { bubbles: true }),
+    );
+    await nextTick();
+  }
+
+  it('提示新桶默认私有与桶策略要求，并显示 AWS 专属 Bucket / Path Style 提示', async () => {
+    const { el } = mountAwsPanel();
+    await nextTick();
+    await selectLastProvider(el);
+
+    expect(el.textContent).toContain('新桶默认私有');
+    expect(el.textContent).toContain('Block Public Access');
+    expect(el.textContent).toContain('s3:GetObject');
+    expect(el.textContent).toContain('全局唯一');
+    expect(el.textContent).toContain('虚拟主机风格');
+  });
+
+  it('Endpoint 与 Region 在 AWS 标准端点下双向同步', async () => {
+    const { el, store } = mountAwsPanel();
+    await nextTick();
+    await selectLastProvider(el);
+
+    const endpointInput = el.querySelector(
+      'input[placeholder="s3.{region}.amazonaws.com"]',
+    ) as HTMLInputElement;
+    const regionInput = el.querySelector('input[placeholder="us-east-1"]') as HTMLInputElement;
+    expect(endpointInput).toBeTruthy();
+    expect(regionInput).toBeTruthy();
+
+    endpointInput.value = 's3.eu-west-1.amazonaws.com';
+    endpointInput.dispatchEvent(new Event('input'));
+    await nextTick();
+    expect(store.providerById('aws-1')?.s3.region).toBe('eu-west-1');
+
+    regionInput.value = 'ap-northeast-1';
+    regionInput.dispatchEvent(new Event('input'));
+    await nextTick();
+    expect(store.providerById('aws-1')?.s3.endpoint).toBe('s3.ap-northeast-1.amazonaws.com');
+  });
+});
+
 describe('图床设置面板：密钥链路', () => {
   beforeEach(() => {
     document.body.innerHTML = '';

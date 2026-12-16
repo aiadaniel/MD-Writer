@@ -438,6 +438,18 @@ pub fn imagebed_presets() -> &'static [ImageBedPreset] {
     PRESETS.get_or_init(|| {
         vec![
             ImageBedPreset {
+                preset_id: "s3-aws".to_string(),
+                display_name: "AWS S3".to_string(),
+                scheme: "https".to_string(),
+                endpoint: "s3.{region}.amazonaws.com".to_string(),
+                region: "us-east-1".to_string(),
+                path_style: false,
+                signing_service: "s3".to_string(),
+                payload_hash_mode: "sha256".to_string(),
+                public_url_template: "https://{bucket}.{endpoint}/{key}".to_string(),
+                note: "AWS 新桶默认开启 Block Public Access 且禁用 ACL，上传后公网 URL 会 403 AccessDenied，须在「权限 → 存储桶策略」允许 s3:GetObject；Bucket 名全局唯一（仅小写字母/数字/连字符）；仅支持虚拟主机风格（path-style 已废弃）".to_string(),
+            },
+            ImageBedPreset {
                 preset_id: "oss-aliyun".to_string(),
                 display_name: "阿里云 OSS".to_string(),
                 scheme: "https".to_string(),
@@ -612,6 +624,26 @@ fn obs_region_from_endpoint(endpoint: &str) -> Option<String> {
     None
 }
 
+/// 从 AWS S3 endpoint 提取地域：`s3.us-east-1.amazonaws.com` → `us-east-1`。
+/// 用户改了 endpoint 但忘了改 region 时，SigV4 作用域与桶实际地域不一致会返回 301
+/// PermanentRedirect（x-amz-bucket-region），这里与 OBS 一样自动对齐。
+fn aws_region_from_endpoint(endpoint: &str) -> Option<String> {
+    let endpoint = endpoint
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    let parts: Vec<&str> = endpoint.split('.').collect();
+    if parts.len() == 4
+        && parts[0] == "s3"
+        && parts[2] == "amazonaws"
+        && parts[3] == "com"
+        && !parts[1].is_empty()
+    {
+        return Some(parts[1].to_string());
+    }
+    None
+}
+
 fn normalize_public_domain(domain: &str) -> String {
     domain
         .trim()
@@ -686,6 +718,16 @@ fn normalize_s3_provider(provider: &mut ImageBedProviderConfig) {
         s3.path_style = false;
     }
 
+    // AWS S3：region 与 endpoint 同理必须一致（否则 301 / SignatureDoesNotMatch）；
+    // 2020-09-30 后新建的桶只支持虚拟主机风格，pathStyle=true 的旧配置强制修正。
+    let is_aws = s3.preset_id.trim() == "s3-aws" || provider.preset_id.trim() == "s3-aws";
+    if is_aws {
+        if let Some(aws_region) = aws_region_from_endpoint(&s3.endpoint) {
+            s3.region = aws_region;
+        }
+        s3.path_style = false;
+    }
+
     // COS：Bucket 名必须带 APPID 后缀（如 md-writer-1250000000），URL 模板直接用
     // {bucket} 即可（bucket 已含 APPID）。旧版模板用了 {appId} 占位符但
     // public_url_for 不会替换它，会导致 URL 含字面 {appId} 文本而回退到
@@ -721,6 +763,9 @@ fn normalize_s3_provider(provider: &mut ImageBedProviderConfig) {
         } else {
             "{scheme}://{bucket}.{endpoint}/{key}".to_string()
         };
+    } else if is_aws && template.contains("{endpoint}/{bucket}") {
+        // AWS 旧配置 path-style 模板（{endpoint}/{bucket}/{key}）在强制虚拟主机风格后必须重建
+        s3.public_url_template = "{scheme}://{bucket}.{endpoint}/{key}".to_string();
     } else if is_obs {
         // OBS 旧配置的模板是 path-style 形态，强制重建为虚拟主机风格。
         s3.public_url_template = "{scheme}://{bucket}.{endpoint}/{key}".to_string();
@@ -1154,6 +1199,12 @@ async fn s3_create_bucket(
     if detail.contains("BucketAlreadyOwnedByYou") {
         return Ok(());
     }
+    if detail.contains("BucketAlreadyExists") {
+        return Err(AppError::Network(format!(
+            "Bucket「{}」已被其他账号占用（AWS 桶名全局唯一，409 BucketAlreadyExists），请更换 Bucket 名",
+            bucket
+        )));
+    }
     let truncated: String = detail.chars().take(300).collect();
     Err(AppError::Network(format!("{status} {truncated}")))
 }
@@ -1279,10 +1330,24 @@ async fn s3_upload(
     let response = response.ok_or_else(|| AppError::Network("S3 PUT 未获得响应".to_string()))?;
     let status = response.status();
     if !status.is_success() {
+        // 301 / 307 / 400（AuthorizationHeaderMalformed）时 S3 会带 x-amz-bucket-region
+        // 指出桶的真实地域，拼进错误信息方便用户直接改 Region/Endpoint。
+        let bucket_region = response
+            .headers()
+            .get("x-amz-bucket-region")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
         let detail = response.text().await.unwrap_or_default();
         let truncated: String = detail.chars().take(300).collect();
+        let region_hint = match bucket_region {
+            Some(region) if !region.trim().is_empty() => format!(
+                "（Bucket 实际地域：{}，请检查 Region 与 Endpoint 是否与桶所在地域一致）",
+                region.trim()
+            ),
+            _ => String::new(),
+        };
         return Err(AppError::Network(format!(
-            "S3 PUT HTTP 错误: {status} {truncated}"
+            "S3 PUT HTTP 错误: {status} {truncated}{region_hint}"
         )));
     }
     if auto_created_bucket {
@@ -2076,8 +2141,14 @@ mod tests {
     #[test]
     fn presets_are_returned() {
         let presets = imagebed_presets();
-        assert!(presets.len() >= 5);
+        assert!(presets.len() >= 6);
         assert!(preset_by_id("minio").is_some());
+        assert!(preset_by_id("s3-aws").is_some());
+        let aws = preset_by_id("s3-aws").expect("AWS 预设应存在");
+        assert_eq!(aws.endpoint, "s3.{region}.amazonaws.com");
+        assert!(!aws.path_style);
+        assert_eq!(aws.signing_service, "s3");
+        assert_eq!(aws.payload_hash_mode, "sha256");
         assert!(preset_by_id("nonexistent").is_none());
     }
 
@@ -2431,6 +2502,78 @@ mod tests {
             provider.s3.endpoint,
             "cos.ap-guangzhou.myqcloud.com",
             "endpoint 中的 {{region}} 占位符应被替换为实际 region"
+        );
+    }
+
+    #[test]
+    fn aws_region_from_endpoint_extracts_region() {
+        assert_eq!(
+            aws_region_from_endpoint("s3.us-east-1.amazonaws.com"),
+            Some("us-east-1".to_string())
+        );
+        assert_eq!(
+            aws_region_from_endpoint("https://s3.ap-northeast-1.amazonaws.com"),
+            Some("ap-northeast-1".to_string())
+        );
+        // 全局旧端点 / 中国区（.com.cn）/ 其他厂商均不识别
+        assert_eq!(aws_region_from_endpoint("s3.amazonaws.com"), None);
+        assert_eq!(aws_region_from_endpoint("s3.cn-north-1.amazonaws.com.cn"), None);
+        assert_eq!(
+            aws_region_from_endpoint("obs.cn-north-4.myhuaweicloud.com"),
+            None
+        );
+    }
+
+    #[test]
+    fn normalize_s3_provider_aws_aligns_region_and_forces_virtual_hosted() {
+        let mut provider = s3_provider("aws-1", "AWS S3");
+        provider.preset_id = "s3-aws".to_string();
+        {
+            let s3 = &mut provider.s3;
+            s3.preset_id = "s3-aws".to_string();
+            s3.endpoint = "s3.eu-west-1.amazonaws.com".to_string();
+            s3.region = "us-east-1".to_string(); // 与 endpoint 不一致
+            s3.path_style = true; // 旧配置
+            s3.public_url_template = "{scheme}://{endpoint}/{bucket}/{key}".to_string();
+        }
+
+        normalize_s3_provider(&mut provider);
+
+        assert_eq!(
+            provider.s3.region, "eu-west-1",
+            "AWS region 应从 endpoint 自动对齐，避免 301 / 签名不匹配"
+        );
+        assert!(!provider.s3.path_style, "AWS 新桶仅支持虚拟主机风格");
+        assert_eq!(
+            provider.s3.public_url_template,
+            "{scheme}://{bucket}.{endpoint}/{key}",
+            "旧 path-style 模板应重建为虚拟主机风格"
+        );
+        assert_eq!(
+            public_url_for(&provider.s3, "test/image.png"),
+            "https://test-bucket.s3.eu-west-1.amazonaws.com/test/image.png"
+        );
+    }
+
+    #[test]
+    fn normalize_s3_provider_aws_expands_region_placeholder() {
+        // 预设默认值：endpoint 含 {region} 占位符，normalize 后应展开
+        let mut provider = s3_provider("aws-2", "AWS S3");
+        provider.preset_id = "s3-aws".to_string();
+        {
+            let s3 = &mut provider.s3;
+            s3.preset_id = "s3-aws".to_string();
+            s3.endpoint = "s3.{region}.amazonaws.com".to_string();
+            s3.region = "ap-southeast-1".to_string();
+        }
+
+        normalize_s3_provider(&mut provider);
+
+        assert_eq!(provider.s3.endpoint, "s3.ap-southeast-1.amazonaws.com");
+        assert_eq!(provider.s3.region, "ap-southeast-1");
+        assert_eq!(
+            public_url_for(&provider.s3, "a/b.png"),
+            "https://test-bucket.s3.ap-southeast-1.amazonaws.com/a/b.png"
         );
     }
 

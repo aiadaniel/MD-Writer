@@ -35,6 +35,36 @@ const selectedPreset = computed<ImageBedPreset | null>(() => {
 /** 七牛云预设：下载域名走空间绑定的 CDN/源站域名，且不支持私有桶。 */
 const isQiniuPreset = computed(() => selectedPreset.value?.presetId === 'qiniu-kodo');
 
+/** AWS 预设：新桶默认私有（Block Public Access + ACL 禁用），需桶策略放行读。 */
+const isAwsPreset = computed(() => selectedPreset.value?.presetId === 's3-aws');
+
+/** AWS 标准端点格式：s3.<region>.amazonaws.com（不含中国区 .com.cn）。 */
+const AWS_ENDPOINT_RE = /^s3\.([a-z0-9-]+)\.amazonaws\.com$/;
+
+/** 修改 Region：AWS 预设下若 endpoint 仍是标准 AWS 端点，自动同步 endpoint 地域。 */
+function updateRegion(providerId: string, value: string) {
+  const provider = store.providerById(providerId);
+  if (isAwsPreset.value && provider) {
+    const trimmedEndpoint = provider.s3.endpoint.trim();
+    const trimmedRegion = value.trim();
+    if (trimmedRegion && AWS_ENDPOINT_RE.test(trimmedEndpoint)) {
+      store.updateProviderS3(providerId, { endpoint: `s3.${trimmedRegion}.amazonaws.com` });
+    }
+  }
+  store.updateProviderS3(providerId, { region: value });
+}
+
+/** 修改 Endpoint：AWS 预设下若输入的是标准 AWS 端点，自动同步 region。 */
+function updateEndpoint(providerId: string, value: string) {
+  if (isAwsPreset.value) {
+    const matched = AWS_ENDPOINT_RE.exec(value.trim());
+    if (matched?.[1]) {
+      store.updateProviderS3(providerId, { region: matched[1] });
+    }
+  }
+  store.updateProviderS3(providerId, { endpoint: value });
+}
+
 /** Bucket 字段提示：腾讯云 COS 桶名须带 APPID 后缀，七牛填 S3 空间名，其余走通用提示。 */
 const bucketHint = computed(() => {
   if (isQiniuPreset.value) {
@@ -43,6 +73,9 @@ const bucketHint = computed(() => {
   if (selectedPreset.value?.presetId === 'cos-tencent') {
     return 'Bucket 名须带 APPID 后缀（自定义名称-APPID）';
   }
+  if (isAwsPreset.value) {
+    return '全局唯一（仅小写字母/数字/连字符）；不存在时上传会自动创建';
+  }
   return '不存在时上传会自动创建';
 });
 
@@ -50,7 +83,7 @@ const publicUrlHint = computed(() => {
   if (isQiniuPreset.value) {
     return '模板 https://{domain}/{key}，{domain} 取自上方下载域名；不要改回 qiniucs.com 端点（不支持匿名访问）';
   }
-  return '支持 {bucket} {region} {key} 占位符';
+  return '支持 {bucket} {region} {endpoint} {key} 占位符';
 });
 
 const global = computed(() => store.config.global);
@@ -401,6 +434,11 @@ function updateGlobal(patch: Partial<typeof global.value>) {
       <div v-if="isQiniuPreset" class="imagebed-alert" role="alert">
         <strong>不支持私有桶：</strong>七牛空间的访问控制必须设为「公开」。私有空间需要七牛自有签名下载（非 S3 兼容协议），上传后的图片将无法显示或回读。
       </div>
+      <div v-if="isAwsPreset" class="imagebed-alert" role="alert">
+        <strong>新桶默认私有：</strong>AWS 新桶默认开启 Block Public Access 且禁用 ACL，上传后公网 URL 会返回 403
+        AccessDenied。请到 S3 控制台「权限」关闭「阻止公共访问」，并添加存储桶策略允许
+        <code>s3:GetObject</code>（资源 <code>arn:aws:s3:::桶名/*</code>）；自动创建出的桶同样需要此设置。
+      </div>
 
       <!-- S3 配置 -->
       <div class="imagebed-row">
@@ -419,7 +457,7 @@ function updateGlobal(patch: Partial<typeof global.value>) {
         <label class="imagebed-label">Endpoint</label>
         <input
           :value="selectedProvider.s3.endpoint"
-          @input="(e) => store.updateProviderS3(selectedProvider!.id, { endpoint: inputValue(e) })"
+          @input="(e) => updateEndpoint(selectedProvider!.id, inputValue(e))"
           class="imagebed-input"
           :placeholder="selectedPreset?.endpoint || 's3.example.com'"
         />
@@ -438,7 +476,7 @@ function updateGlobal(patch: Partial<typeof global.value>) {
         <label class="imagebed-label">Region</label>
         <input
           :value="selectedProvider.s3.region"
-          @input="(e) => store.updateProviderS3(selectedProvider!.id, { region: inputValue(e) })"
+          @input="(e) => updateRegion(selectedProvider!.id, inputValue(e))"
           class="imagebed-input"
           :placeholder="selectedPreset?.region || 'us-east-1'"
         />
@@ -497,7 +535,9 @@ function updateGlobal(patch: Partial<typeof global.value>) {
           :model-value="selectedProvider.s3.pathStyle"
           @update:model-value="(v) => store.updateProviderS3(selectedProvider!.id, { pathStyle: v })"
           />
-          <span class="imagebed-hint">MinIO/自建单域名必须开启；OSS/COS 等托管服务可关闭</span>
+          <span class="imagebed-hint">
+            {{ isAwsPreset ? 'AWS 新桶仅支持虚拟主机风格，须关闭' : 'MinIO/自建单域名必须开启；OSS/COS 等托管服务可关闭' }}
+          </span>
         </div>
 
       <!-- 测试上传 / 保存配置（同一行；保存后随表单一起收起） -->
