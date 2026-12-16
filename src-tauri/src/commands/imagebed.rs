@@ -25,6 +25,9 @@ fn imagebed_client() -> Result<reqwest::Client, AppError> {
     let client = reqwest::Client::builder()
         .user_agent("MDWriter/2.0")
         .timeout(UPLOAD_TIMEOUT)
+        // SSRF 防护：禁止跟随 3xx。公网地址一个 302 就能把请求转进内网，
+        // 跟随重定向等于绕过下面的地址白名单。图床上传/删除/取图均不需要重定向。
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|error| AppError::Network(format!("创建图床客户端失败: {error}")))?;
     let _ = IMAGEBED_CLIENT.set(client);
@@ -32,6 +35,85 @@ fn imagebed_client() -> Result<reqwest::Client, AppError> {
         .get()
         .cloned()
         .ok_or_else(|| AppError::Network("图床客户端初始化失败".to_string()))
+}
+
+// ---------------------------------------------------------------------------
+// SSRF 防护：协议白名单 + 内网地址拦截
+// ---------------------------------------------------------------------------
+
+/// 判断 host 是否指向本机或内网。域名不做 DNS 解析（DNS rebinding 属后续项），
+/// 仅拦截字面量 IP 与 localhost 形式。
+fn is_local_or_private_host(host: &str) -> bool {
+    let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") {
+        return true;
+    }
+    // reqwest::Url::host_str() 对 IPv6 返回带方括号的形式（如 "[::1]"）
+    let lower = lower.trim_start_matches('[').trim_end_matches(']');
+
+    fn is_private_v4(o: [u8; 4]) -> bool {
+        o[0] == 0 || o[0] == 10 || o[0] == 127
+            || (o[0] == 172 && (16..=31).contains(&o[1]))
+            || (o[0] == 192 && o[1] == 168)
+            || (o[0] == 169 && o[1] == 254)
+    }
+
+    match lower.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => is_private_v4(v4.octets()),
+        Ok(std::net::IpAddr::V6(v6)) => {
+            if v6.is_loopback() || v6.is_unspecified() {
+                return true;
+            }
+            // IPv4-mapped / compatible 地址（::ffff:127.0.0.1）
+            if let Some(v4) = v6.to_ipv4() {
+                return is_private_v4(v4.octets());
+            }
+            let s = v6.segments();
+            (s[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
+                || (s[0] & 0xffc0) == 0xfe80 // fe80::/10 link local
+        }
+        Err(_) => false,
+    }
+}
+
+/// 校验请求 URL：只允许 http(s)，默认拒绝本机/内网地址（本地 MinIO 等
+/// 由 `allow_local` 开关显式放行）。用 reqwest::Url 解析，与实际发出的请求
+/// 同源，避免字符串拼接技巧绕过。错误信息只含协议/主机，不含凭据。
+fn validate_request_url(url: &str, allow_local: bool) -> Result<(), AppError> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|_| AppError::validation("图床地址不是合法的 URL".to_string()))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(AppError::validation(format!(
+                "不支持的图床地址协议: {other}"
+            )))
+        }
+    }
+    if !allow_local {
+        if let Some(host) = parsed.host_str() {
+            if is_local_or_private_host(host) {
+                return Err(AppError::validation(format!(
+                    "图床地址指向本机或内网（{host}），请在设置中开启「允许本地端点」后重试"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 校验 Provider 的 endpoint + scheme。用原始 endpoint（不含 bucket 前缀）
+/// 构造 URL——virtual-hosted 拼出的 `{bucket}.{ip}` 会让 IP 解析失效。
+fn validate_s3_endpoint(
+    s3: &crate::models::ImageBedS3Provider,
+    allow_local: bool,
+) -> Result<(), AppError> {
+    let endpoint = s3
+        .endpoint
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    validate_request_url(&format!("{}://{}", s3.scheme.trim(), endpoint), allow_local)
 }
 
 // ---------------------------------------------------------------------------
@@ -965,8 +1047,10 @@ async fn s3_create_bucket(
     secret: &str,
     session_token: Option<&str>,
     now: &chrono_like::DateTime,
+    allow_local: bool,
 ) -> Result<(), AppError> {
     let s3 = &provider.s3;
+    validate_s3_endpoint(s3, allow_local)?;
     let bucket = s3.bucket.trim();
     if bucket.is_empty() {
         return Err(AppError::Validation("Bucket 名为空，无法自动创建".to_string()));
@@ -1043,8 +1127,10 @@ async fn s3_upload(
     _file_name: &str,
     mime_type: &str,
     base64_data: &str,
+    allow_local: bool,
 ) -> Result<UploadResult, AppError> {
     let s3 = &provider.s3;
+    validate_s3_endpoint(s3, allow_local)?;
     let bytes = general_purpose::STANDARD
         .decode(base64_data)
         .map_err(|error| AppError::Validation(format!("base64 解码失败: {error}")))?;
@@ -1132,14 +1218,14 @@ async fn s3_upload(
         if attempt == 0 && resp.status() == reqwest::StatusCode::NOT_FOUND {
             let detail = resp.text().await.unwrap_or_default();
             if detail.contains("NoSuchBucket") {
-                s3_create_bucket(provider, &secret, session_token.as_deref(), &now).await.map_err(
-                    |error| {
+                s3_create_bucket(provider, &secret, session_token.as_deref(), &now, allow_local)
+                    .await
+                    .map_err(|error| {
                         AppError::Network(format!(
                             "Bucket「{}」不存在，自动创建失败：{error}",
                             s3.bucket
                         ))
-                    },
-                )?;
+                    })?;
                 auto_created_bucket = true;
                 continue;
             }
@@ -1529,8 +1615,15 @@ pub async fn imagebed_test_upload(provider_id: String) -> Result<ImageBedTestRes
     }
 
     let test_png = general_purpose::STANDARD.encode(&include_bytes!("../../test_data/1x1.png")[..]);
-    let result =
-        s3_upload(provider, "test/test.png", "test.png", "image/png", &test_png).await;
+    let result = s3_upload(
+        provider,
+        "test/test.png",
+        "test.png",
+        "image/png",
+        &test_png,
+        config.global.allow_local_endpoint,
+    )
+    .await;
 
     match result {
         Ok(upload_result) => Ok(ImageBedTestResult {
@@ -1561,6 +1654,7 @@ pub async fn imagebed_upload(request: UploadImageRequest) -> Result<UploadResult
         &request.file_name,
         &request.mime_type,
         &request.base64,
+        config.global.allow_local_endpoint,
     )
     .await;
 
@@ -1674,6 +1768,7 @@ pub async fn imagebed_fetch_image(url: String) -> Result<String, AppError> {
     })?;
 
     let s3 = &provider.s3;
+    validate_s3_endpoint(s3, config.global.allow_local_endpoint)?;
     let secret = read_s3_secret(&provider.id)?;
     let session_token = read_s3_session_token(&provider.id)?;
 
@@ -1787,6 +1882,7 @@ pub async fn imagebed_delete(
         .ok_or_else(|| AppError::validation(format!("Provider 不存在或已删除: {provider_id}")))?;
 
     let s3 = &provider.s3;
+    validate_s3_endpoint(s3, config.global.allow_local_endpoint)?;
     let secret = read_s3_secret(&provider_id)?;
     let session_token = read_s3_session_token(&provider_id)?;
     let encoded_key = encode_key(&key);
@@ -2579,5 +2675,74 @@ mod tests {
         assert_eq!(percent_decode_component("a%2Fb.png"), "a/b.png");
         assert_eq!(percent_decode_component("plain.png"), "plain.png");
         assert_eq!(percent_decode_component("%E4%B8%AD"), "中");
+    }
+
+    #[test]
+    fn ssrf_rejects_non_http_schemes() {
+        for scheme in ["ftp", "file", "gopher", "javascript"] {
+            assert!(validate_request_url(&format!("{scheme}://example.com/x"), false).is_err());
+        }
+        assert!(validate_request_url("https://example.com/x", false).is_ok());
+        assert!(validate_request_url("http://example.com/x", false).is_ok());
+    }
+
+    #[test]
+    fn ssrf_rejects_loopback_and_private_ipv4() {
+        for host in [
+            "localhost",
+            "foo.localhost",
+            "127.0.0.1",
+            "127.255.255.254",
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "169.254.169.254",
+            "0.0.0.0",
+        ] {
+            assert!(
+                validate_request_url(&format!("http://{host}:9000/bucket/key"), false).is_err(),
+                "应拦截: {host}"
+            );
+        }
+        // 公网 IP 与 172.32（不在 172.16/12 段内）放行
+        assert!(validate_request_url("https://8.8.8.8/x", false).is_ok());
+        assert!(validate_request_url("https://172.32.0.1/x", false).is_ok());
+    }
+
+    #[test]
+    fn ssrf_rejects_private_ipv6() {
+        for host in ["::1", "[::1]", "fc00::1", "fd12:3456::1", "fe80::1", "::ffff:127.0.0.1"] {
+            let url = if host.starts_with('[') {
+                format!("http://{host}:9000/x")
+            } else {
+                format!("http://[{host}]:9000/x")
+            };
+            assert!(validate_request_url(&url, false).is_err(), "应拦截: {host}");
+        }
+        assert!(validate_request_url("https://[2606:4700::1111]/x", false).is_ok());
+    }
+
+    #[test]
+    fn ssrf_allow_local_unblocks_private_hosts_but_not_bad_scheme() {
+        assert!(validate_request_url("http://localhost:9000/x", true).is_ok());
+        assert!(validate_request_url("http://192.168.1.10:9000/x", true).is_ok());
+        assert!(validate_request_url("ftp://localhost/x", true).is_err());
+    }
+
+    #[test]
+    fn ssrf_validates_raw_endpoint_not_bucket_prefixed_url() {
+        // virtual-hosted 拼出的 host 是 bucket.endpoint，IP 解析会失效；
+        // 校验必须用原始 endpoint。
+        let mut provider = s3_provider("minio-local", "本地 MinIO");
+        provider.s3.scheme = "http".to_string();
+        provider.s3.endpoint = "192.168.1.100:9000".to_string();
+        provider.s3.path_style = false;
+        assert!(validate_s3_endpoint(&provider.s3, false).is_err());
+        assert!(validate_s3_endpoint(&provider.s3, true).is_ok());
+
+        provider.s3.endpoint = "s3.us-east-1.amazonaws.com".to_string();
+        provider.s3.scheme = "ftp".to_string();
+        assert!(validate_s3_endpoint(&provider.s3, true).is_err());
     }
 }

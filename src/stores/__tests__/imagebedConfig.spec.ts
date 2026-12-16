@@ -47,6 +47,7 @@ function emptyConfig(): ImageBedConfigFile {
       quality: 0.85,
       allowedMimeTypes: ['image/png'],
       convertToWebP: false,
+      allowLocalEndpoint: false,
     },
     providers: [],
   };

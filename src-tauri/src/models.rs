@@ -674,6 +674,11 @@ pub struct ImageBedGlobalConfig {
     /// 压缩时是否转 WebP（仅 PNG/JPEG），默认 false。
     #[serde(default)]
     pub convert_to_webp: bool,
+    /// 是否允许本机/内网图床端点（如本地 MinIO）。默认 false；
+    /// 关闭时 Rust 侧拒绝向 localhost / 127/8 / 10/8 / 172.16/12 /
+    /// 192.168/16 / 169.254/16 及 IPv6 本地段发请求。
+    #[serde(default)]
+    pub allow_local_endpoint: bool,
 }
 
 fn default_imagebed_enabled() -> bool {
@@ -724,6 +729,7 @@ impl Default for ImageBedGlobalConfig {
                 "image/svg+xml".to_string(),
             ],
             convert_to_webp: false,
+            allow_local_endpoint: false,
         }
     }
 }

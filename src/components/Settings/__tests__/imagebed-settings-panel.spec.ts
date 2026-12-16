@@ -74,6 +74,22 @@ function typeSecret(el: HTMLElement, value: string) {
   return input;
 }
 
+describe('图床设置面板：本地端点开关', () => {
+  it('切换「允许本地端点」写入 store 并保存配置', async () => {
+    const { el, store } = mountPanel();
+    await nextTick();
+    const toggle = el.querySelector('[role="switch"][aria-label="允许本地端点"]') as HTMLElement;
+    expect(toggle).toBeTruthy();
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+
+    toggle.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await nextTick();
+
+    expect(store.config.global.allowLocalEndpoint).toBe(true);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+  });
+});
+
 describe('图床设置面板：密钥链路', () => {
   beforeEach(() => {
     document.body.innerHTML = '';

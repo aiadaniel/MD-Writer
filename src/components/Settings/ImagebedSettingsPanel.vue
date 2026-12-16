@@ -292,6 +292,18 @@ function updateGlobal(patch: Partial<typeof global.value>) {
         />
         <span class="imagebed-hint">仅 PNG/JPEG 压缩时生效</span>
       </div>
+
+      <div class="imagebed-row">
+        <label class="imagebed-label">允许本地端点</label>
+        <SettingsSwitch
+          label="允许本地端点"
+          :model-value="global.allowLocalEndpoint"
+          @update:model-value="(v) => updateGlobal({ allowLocalEndpoint: v })"
+        />
+        <span class="imagebed-hint">
+          默认关闭：禁止向 localhost / 内网地址上传。仅在本地 MinIO 等场景开启
+        </span>
+      </div>
     </section>
 
     <!-- Provider 列表 -->

@@ -23,6 +23,7 @@ export const DEFAULT_IMAGEBED_GLOBAL_CONFIG: ImageBedGlobalConfig = {
   quality: 0.85,
   allowedMimeTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml'],
   convertToWebP: false,
+  allowLocalEndpoint: false,
 };
 
 /** 把任意错误归一化为可读文本。 */

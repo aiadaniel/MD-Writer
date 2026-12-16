@@ -20,6 +20,8 @@ export interface ImageBedGlobalConfig {
   quality: number;
   allowedMimeTypes: string[];
   convertToWebP: boolean;
+  /** 是否允许本机/内网图床端点（本地 MinIO 等），默认 false。 */
+  allowLocalEndpoint: boolean;
 }
 
 /** S3 图床 Provider 配置。 */
@@ -122,8 +124,11 @@ export interface ImageBedDeleteProviderResult {
 /** 单个凭据写入结果。 */
 export interface ImageBedCredentialSaveResult {
   key: string;
-  /** `encrypted`：已加密写入配置文件；`saved`：查询得知已存在（来源未知）。 */
-  stored: 'encrypted' | 'saved';
+  /**
+   * `encrypted`：已加密写入配置文件；`saved`：查询得知已存在（来源未知）；
+   * `plain`：加密失败降级（error 带原因），由前端 fallback 产生。
+   */
+  stored: 'encrypted' | 'saved' | 'plain';
   error?: string | null;
 }
 
