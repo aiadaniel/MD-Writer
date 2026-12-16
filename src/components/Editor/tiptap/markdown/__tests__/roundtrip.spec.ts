@@ -298,6 +298,12 @@ describe('Round-trip: parse → serialize', () => {
       expect(roundTrip(md)).toBe(normalize(md));
     });
 
+    it('remote CDN URL with query params and editor size fragment round-trips', () => {
+      const md =
+        '![cover](https://cdn.example.com/img.png?sig=abc123&exp=999#width=320&height=200)\n';
+      expect(roundTrip(md)).toBe(normalize(md));
+    });
+
     it('bold in blockquote', () => {
       expect(roundTrip('> **bold quote**\n')).toBe(normalize('> **bold quote**\n'));
     });
