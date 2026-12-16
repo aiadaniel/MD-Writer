@@ -52,6 +52,7 @@ async function uploadSingleImage(
   compression: ImageCompressionOptions,
   documentPath: string | null,
   existingKeys: Set<string>,
+  keyPrefix: string,
 ): Promise<boolean> {
   // 1. 校验
   const validation = validateImage(file, limits);
@@ -60,11 +61,11 @@ async function uploadSingleImage(
     return false;
   }
 
-  // 2. 压缩
+  // 2. 压缩（catch 中直接 return，try 后变量必然已赋值）
   let blob: Blob;
-  let width = 0;
-  let height = 0;
-  let mimeType = file.type;
+  let width: number;
+  let height: number;
+  let mimeType: string;
   try {
     const result = await compressImage(file, compression);
     blob = result.blob;
@@ -76,11 +77,11 @@ async function uploadSingleImage(
     return false;
   }
 
-  // 3. 生成对象键
+  // 3. 生成对象键（前缀取全局配置，用户在设置中改过的 keyPrefix 生效）
   const fileName = resolveImageFileName(file);
   const objectKey = nextAvailableKey(
     existingKeys,
-    buildObjectKey(documentPath, fileName, undefined),
+    buildObjectKey(documentPath, fileName, keyPrefix),
   );
 
   // 4. 上传
@@ -161,7 +162,7 @@ export async function insertImages(
     if (!file.type.startsWith('image/')) continue;
     const ok = await uploadSingleImage(
       file, view, event, provider.id,
-      limits, compression, documentPath, existingKeys,
+      limits, compression, documentPath, existingKeys, global.keyPrefix,
     );
     if (ok) anySuccess = true;
   }
