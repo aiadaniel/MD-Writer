@@ -33,6 +33,26 @@ const PRESETS: ImageBedPreset[] = [
     publicUrlTemplate: '{scheme}://{endpoint}/{bucket}/{key}',
     note: '',
   },
+  {
+    presetId: 'picgo-server',
+    displayName: 'PicGo-Server（本地）',
+    scheme: 'http',
+    endpoint: '',
+    region: '',
+    pathStyle: false,
+    signingService: '',
+    payloadHashMode: '',
+    publicUrlTemplate: '',
+    note: '',
+    http: {
+      presetId: 'picgo-server',
+      displayName: 'PicGo-Server（本地）',
+      uploadUrl: 'http://127.0.0.1:36677/upload',
+      fileField: 'files',
+      urlJsonPath: 'result/0',
+      note: '',
+    },
+  },
 ];
 
 function emptyConfig(): ImageBedConfigFile {
@@ -81,6 +101,13 @@ describe('imagebedConfig store: 凭据保存链路', () => {
           provider.s3.publicUrlTemplate = provider.s3.pathStyle
             ? '{scheme}://{endpoint}/{bucket}/{key}'
             : '{scheme}://{bucket}.{endpoint}/{key}';
+        }
+      }
+      // HTTP header 值由 Rust 加密落盘后剥离（与 S3 secret 同策略）
+      for (const provider of result.providers) {
+        if (provider.kind !== 'http') continue;
+        for (const header of provider.http.headers) {
+          header.value = '';
         }
       }
       return result;
@@ -171,5 +198,40 @@ describe('imagebedConfig store: 凭据保存链路', () => {
     expect(store.config.providers[0]?.s3.publicUrlTemplate).toBe(
       '{scheme}://{endpoint}/{bucket}/{key}',
     );
+  });
+
+  it('由 picgo-server 预设创建的 Provider 是 HTTP kind，预设字段自动填入', async () => {
+    const { useImagebedConfigStore } = await import('../imagebedConfig');
+    const store = useImagebedConfigStore();
+    await store.load();
+
+    store.addProviderFromPreset('picgo-server', 'picgo-1');
+    const provider = store.config.providers[0];
+    expect(provider?.kind).toBe('http');
+    expect(provider?.http.uploadUrl).toBe('http://127.0.0.1:36677/upload');
+    expect(provider?.http.fileField).toBe('files');
+    expect(provider?.http.urlJsonPath).toBe('result/0');
+    expect(provider?.http.bodyFormat).toBe('multipart');
+  });
+
+  it('HTTP header 值加密写入并保留本地草稿（保存后不清空输入框）', async () => {
+    const { useImagebedConfigStore } = await import('../imagebedConfig');
+    const store = useImagebedConfigStore();
+    await store.load();
+
+    store.addProviderFromPreset('picgo-server', 'picgo-1');
+    store.updateProviderHttp('picgo-1', {
+      headers: [{ name: 'Authorization', value: 'Bearer picgo-token' }],
+    });
+    await store.save();
+
+    // header 值走 header:Authorization 凭据通道
+    expect(mocks.imagebedSaveCredential).toHaveBeenCalledWith(
+      'picgo-1',
+      'header:Authorization',
+      'Bearer picgo-token',
+    );
+    // 本地状态保留草稿（Rust 返回时已剥离）
+    expect(store.config.providers[0]?.http.headers[0]?.value).toBe('Bearer picgo-token');
   });
 });

@@ -1,9 +1,9 @@
 use crate::error::AppError;
 use crate::models::{
     ImageBedConfigFile, ImageBedCredentialSaveResult, ImageBedDeleteProviderResult,
-    ImageBedDeleteResult, ImageBedIndexFile, ImageBedPreset,
-    ImageBedProviderConfig, ImageBedS3Provider, ImageBedTestResult,
-    UploadImageRequest, UploadRecord, UploadResult,
+    ImageBedDeleteResult, ImageBedHttpHeader, ImageBedHttpPreset, ImageBedIndexFile,
+    ImageBedPreset, ImageBedProviderConfig, ImageBedProviderKind, ImageBedS3Provider,
+    ImageBedTestResult, UploadImageRequest, UploadRecord, UploadResult,
 };
 use crate::commands::config::{atomic_write, APP_CONFIG_DIR_NAME};
 use base64::{engine::general_purpose, Engine as _};
@@ -25,6 +25,9 @@ fn imagebed_client() -> Result<reqwest::Client, AppError> {
     let client = reqwest::Client::builder()
         .user_agent("MDWriter/2.0")
         .timeout(UPLOAD_TIMEOUT)
+        // 不走系统代理：图床端点是用户显式配置的（常为本地 PicGo-Server），
+        // 系统代理会拦截/破坏 localhost 流量；旧实现亦未依赖代理。
+        .no_proxy()
         // SSRF 防护：禁止跟随 3xx。公网地址一个 302 就能把请求转进内网，
         // 跟随重定向等于绕过下面的地址白名单。图床上传/删除/取图均不需要重定向。
         .redirect(reqwest::redirect::Policy::none())
@@ -283,6 +286,14 @@ fn encrypt_plain_credentials_in_config(
                 s3.session_token = Some(encrypt_secret(value)?);
             }
         }
+        // HTTP 图床的 header 值一律按敏感字段加密（Bearer Token 等）。
+        if provider.kind == ImageBedProviderKind::Http {
+            for header in &mut provider.http.headers {
+                if is_plain_credential(&header.value) {
+                    header.value = encrypt_secret(&header.value)?;
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -448,6 +459,7 @@ pub fn imagebed_presets() -> &'static [ImageBedPreset] {
                 payload_hash_mode: "sha256".to_string(),
                 public_url_template: "https://{bucket}.{endpoint}/{key}".to_string(),
                 note: "AWS 新桶默认开启 Block Public Access 且禁用 ACL，上传后公网 URL 会 403 AccessDenied，须在「权限 → 存储桶策略」允许 s3:GetObject；Bucket 名全局唯一（仅小写字母/数字/连字符）；仅支持虚拟主机风格（path-style 已废弃）".to_string(),
+                http: None,
             },
             ImageBedPreset {
                 preset_id: "oss-aliyun".to_string(),
@@ -460,6 +472,7 @@ pub fn imagebed_presets() -> &'static [ImageBedPreset] {
                 payload_hash_mode: "sha256".to_string(),
                 public_url_template: "https://{bucket}.{endpoint}/{key}".to_string(),
                 note: "必须走 S3 兼容端点；2025-03-20 起新用户内地地域须绑自定义域名（CNAME）；Bucket 名必须是合法 DNS 名".to_string(),
+                http: None,
             },
             ImageBedPreset {
                 preset_id: "cos-tencent".to_string(),
@@ -472,6 +485,7 @@ pub fn imagebed_presets() -> &'static [ImageBedPreset] {
                 payload_hash_mode: "sha256".to_string(),
                 public_url_template: "https://{bucket}.cos.{region}.myqcloud.com/{key}".to_string(),
                 note: "Bucket 名须为「自定义名称-APPID」格式（如 md-writer-1250000000），创建桶时 APPID 自动追加；endpoint 地域须与桶一致；签名 service 按官方文档为 s3".to_string(),
+                http: None,
             },
             ImageBedPreset {
                 preset_id: "obs-huawei".to_string(),
@@ -484,6 +498,7 @@ pub fn imagebed_presets() -> &'static [ImageBedPreset] {
                 payload_hash_mode: "unsigned".to_string(),
                 public_url_template: "https://{bucket}.{endpoint}/{key}".to_string(),
                 note: "OBS S3 兼容 API 要求虚拟主机风格（bucket 在 hostname）；payload hash 必须 UNSIGNED-PAYLOAD；endpoint 不得带桶名".to_string(),
+                http: None,
             },
             ImageBedPreset {
                 preset_id: "qiniu-kodo".to_string(),
@@ -496,6 +511,7 @@ pub fn imagebed_presets() -> &'static [ImageBedPreset] {
                 payload_hash_mode: "sha256".to_string(),
                 public_url_template: "https://{domain}/{key}".to_string(),
                 note: "仅支持公开读空间（空间访问控制须设为「公开」）：私有空间需使用七牛签名下载，非 S3 兼容协议，本应用不支持。Bucket 填七牛「S3 空间名」（控制台「空间概览」查看，可能不等于存储空间名）；下载域名填空间绑定的 CDN/源站域名（测试域名仅 30 天有效）。区域取值为 cn-east-1 / cn-east-2 / cn-north-1 / cn-south-1 / us-north-1 / ap-southeast-1~3。".to_string(),
+                http: None,
             },
             ImageBedPreset {
                 preset_id: "minio".to_string(),
@@ -508,6 +524,7 @@ pub fn imagebed_presets() -> &'static [ImageBedPreset] {
                 payload_hash_mode: "sha256".to_string(),
                 public_url_template: "http://{endpoint}/{bucket}/{key}".to_string(),
                 note: "本地/自建常为 http，scheme 可改".to_string(),
+                http: None,
             },
             ImageBedPreset {
                 preset_id: "s3-generic".to_string(),
@@ -520,6 +537,48 @@ pub fn imagebed_presets() -> &'static [ImageBedPreset] {
                 payload_hash_mode: "sha256".to_string(),
                 public_url_template: "".to_string(),
                 note: "兜底模板，覆盖其他厂商；全部字段需用户填写".to_string(),
+                http: None,
+            },
+            // HTTP 图床预设（s3 字段留空，http 字段携带预设值）
+            ImageBedPreset {
+                preset_id: "picgo-server".to_string(),
+                display_name: "PicGo-Server（本地）".to_string(),
+                scheme: "http".to_string(),
+                endpoint: "".to_string(),
+                region: "".to_string(),
+                path_style: false,
+                signing_service: "".to_string(),
+                payload_hash_mode: "".to_string(),
+                public_url_template: "".to_string(),
+                note: "通过 PicGo 桌面版内置的本地服务上传：需 PicGo ≥ 2.4.0 且后台运行，默认地址 http://127.0.0.1:36677/upload。启用前请先打开设置中的「允许本地端点」".to_string(),
+                http: Some(ImageBedHttpPreset {
+                    preset_id: "picgo-server".to_string(),
+                    display_name: "PicGo-Server（本地）".to_string(),
+                    upload_url: "http://127.0.0.1:36677/upload".to_string(),
+                    file_field: "files".to_string(),
+                    url_json_path: "result/0".to_string(),
+                    note: "PicGo 桌面版 2.4.0+ 的内置服务，默认监听 127.0.0.1:36677；需在设置中开启「允许本地端点」。响应格式 {success:true,result:[url]}；多图床配置可在地址后拼 ?uploader=xxx&configName=yyy".to_string(),
+                }),
+            },
+            ImageBedPreset {
+                preset_id: "custom-http".to_string(),
+                display_name: "自定义 HTTP 图床".to_string(),
+                scheme: "https".to_string(),
+                endpoint: "".to_string(),
+                region: "".to_string(),
+                path_style: false,
+                signing_service: "".to_string(),
+                payload_hash_mode: "".to_string(),
+                public_url_template: "".to_string(),
+                note: "通用自定义上传接口：multipart POST，响应 JSON 中按路径取 URL（如 data.url），兼容常见 PicGo 服务格式".to_string(),
+                http: Some(ImageBedHttpPreset {
+                    preset_id: "custom-http".to_string(),
+                    display_name: "自定义 HTTP 图床".to_string(),
+                    upload_url: "".to_string(),
+                    file_field: "file".to_string(),
+                    url_json_path: "data.url".to_string(),
+                    note: "填写服务商文档给出的上传接口地址；文件字段名与响应 URL 路径按文档调整".to_string(),
+                }),
             },
         ]
     })
@@ -533,7 +592,10 @@ fn preset_by_id(preset_id: &str) -> Option<&'static ImageBedPreset> {
 // 配置校验
 // ---------------------------------------------------------------------------
 
-fn validate_provider(provider: &ImageBedProviderConfig) -> Result<(), AppError> {
+fn validate_provider(
+    provider: &ImageBedProviderConfig,
+    allow_local: bool,
+) -> Result<(), AppError> {
     if provider.id.is_empty() {
         return Err(AppError::validation("Provider id 不能为空"));
     }
@@ -542,6 +604,9 @@ fn validate_provider(provider: &ImageBedProviderConfig) -> Result<(), AppError> 
             "Provider「{}」的名称不能为空",
             provider.id
         )));
+    }
+    if provider.kind == ImageBedProviderKind::Http {
+        return validate_http_provider(provider, allow_local);
     }
     let s3 = &provider.s3;
     if s3.endpoint.trim().is_empty() {
@@ -579,6 +644,29 @@ fn validate_provider(provider: &ImageBedProviderConfig) -> Result<(), AppError> 
     Ok(())
 }
 
+/// 校验 HTTP Provider：上传地址必填且通过 SSRF 校验（协议白名单 + 内网拦截）。
+/// 连通性（服务是否在线）留给「测试上传」按钮，这里只做结构性校验。
+fn validate_http_provider(
+    provider: &ImageBedProviderConfig,
+    allow_local: bool,
+) -> Result<(), AppError> {
+    let http = &provider.http;
+    if http.upload_url.trim().is_empty() {
+        return Err(AppError::validation(format!(
+            "Provider「{}」的上传地址不能为空",
+            provider.name
+        )));
+    }
+    validate_request_url(&http.upload_url, allow_local)?;
+    if http.body_format != "multipart" && http.body_format != "raw" {
+        return Err(AppError::validation(format!(
+            "Provider「{}」的请求体格式无效: {}（仅支持 multipart / raw）",
+            provider.name, http.body_format
+        )));
+    }
+    Ok(())
+}
+
 fn validate_imagebed_config(config: &ImageBedConfigFile) -> Result<(), AppError> {
     let mut ids = HashSet::new();
     for provider in &config.providers {
@@ -588,7 +676,7 @@ fn validate_imagebed_config(config: &ImageBedConfigFile) -> Result<(), AppError>
                 provider.id
             )));
         }
-        validate_provider(provider)?;
+        validate_provider(provider, config.global.allow_local_endpoint)?;
     }
     if let Some(default_id) = &config.global.default_provider_id {
         if !config.providers.iter().any(|p| p.id == *default_id) {
@@ -772,6 +860,32 @@ fn normalize_s3_provider(provider: &mut ImageBedProviderConfig) {
     } else {
         s3.public_url_template = template;
     }
+}
+
+/// 规范化 HTTP Provider 的关键字段：预设字段被清空/丢失时补回默认值。
+/// 旧版平铺字段经 `ensure_legacy_http_fields` 补空对象后，这里统一补默认。
+fn normalize_http_provider(provider: &mut ImageBedProviderConfig) {
+    if provider.kind != ImageBedProviderKind::Http {
+        return;
+    }
+    let http = &mut provider.http;
+    http.upload_url = http.upload_url.trim().to_string();
+    if http.method.trim().is_empty() {
+        http.method = "POST".to_string();
+    } else {
+        http.method = http.method.trim().to_uppercase();
+    }
+    if http.file_field.trim().is_empty() {
+        http.file_field = "file".to_string();
+    }
+    if http.body_format.trim().is_empty() {
+        http.body_format = "multipart".to_string();
+    } else {
+        http.body_format = http.body_format.trim().to_lowercase();
+    }
+    http.url_json_path = http.url_json_path.trim().to_string();
+    http.headers.retain(|h| !h.name.trim().is_empty());
+    http.extra_fields.retain(|f| !f.name.trim().is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -1367,6 +1481,205 @@ async fn s3_upload(
 }
 
 // ---------------------------------------------------------------------------
+// HTTP 图床 Provider（自定义上传接口 / PicGo-Server）
+// ---------------------------------------------------------------------------
+
+/// 从 JSON 值按路径提取 URL：路径以 `.` 或 `/` 分隔，支持对象键与数组索引
+/// （如 `data.url`、`result/0`）。终点必须是字符串且为 http(s) 地址。
+fn extract_url_from_json(value: &serde_json::Value, path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut current = value;
+    for segment in trimmed.split(|c| c == '.' || c == '/') {
+        if segment.is_empty() {
+            continue;
+        }
+        current = if let Some(index) = segment.parse::<usize>().ok() {
+            current.get(index)?
+        } else {
+            current.get(segment)?
+        };
+    }
+    let url = current.as_str()?;
+    let url = url.trim();
+    if url.starts_with("http://") || url.starts_with("https://") {
+        Some(url.to_string())
+    } else {
+        None
+    }
+}
+
+/// 从响应正文中扫描第一个 http(s) URL（url_json_path 为空时的兜底）。
+fn extract_url_from_text(text: &str) -> Option<String> {
+    // 跳过 JSON 字符串前缀（引号），直接找协议头；足够覆盖纯文本响应。
+    let mut search = text;
+    while let Some(pos) = search.find("http://").or_else(|| search.find("https://")) {
+        let rest = &search[pos..];
+        // URL 终止符：空白、引号、括号、行尾
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == '"' || c == ')' || c == ']')
+            .unwrap_or(rest.len());
+        let url = rest[..end].trim_end_matches(',').trim();
+        if !url.is_empty() {
+            return Some(url.to_string());
+        }
+        search = &rest[pos + 7..];
+    }
+    None
+}
+
+/// 把错误文本中的敏感值替换为 ***（header 值、服务端回显的凭据）。
+fn redact_secrets(text: &str, secrets: &[&str]) -> String {
+    let mut result = text.to_string();
+    for secret in secrets {
+        if secret.len() >= 4 {
+            result = result.replace(secret, "***");
+        }
+    }
+    result
+}
+
+/// HTTP 图床上传：multipart（或 raw）POST 到自定义接口，响应中提取公网 URL。
+///
+/// 与 S3 的差异：无签名、无桶概念（对象键仅作记录）；凭据形态是请求头；
+/// PicGo-Server 等本地端点受 `allow_local_endpoint` 开关与 SSRF 校验约束。
+async fn http_upload(
+    provider: &ImageBedProviderConfig,
+    object_key: &str,
+    file_name: &str,
+    mime_type: &str,
+    base64_data: &str,
+    allow_local: bool,
+) -> Result<UploadResult, AppError> {
+    let http = &provider.http;
+    validate_request_url(&http.upload_url, allow_local)?;
+    let bytes = general_purpose::STANDARD
+        .decode(base64_data)
+        .map_err(|error| AppError::Validation(format!("base64 解码失败: {error}")))?;
+
+    let client = imagebed_client()?;
+    let method = http.method.trim();
+    let mut request = client.request(reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::POST), &http.upload_url);
+
+    for header in &http.headers {
+        let name = header.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        request = request.header(name, header.value.trim());
+    }
+
+    let response = if http.body_format == "raw" {
+        request
+            .header("content-type", mime_type)
+            .body(bytes.clone())
+            .send()
+            .await
+    } else {
+        // multipart：文件字段名可配置（PicGo-Server 2.4.0+ 用 files），
+        // 附加表单字段与其一同提交。
+        let mut form = reqwest::multipart::Form::new();
+        for field in &http.extra_fields {
+            let name = field.name.trim();
+            if !name.is_empty() {
+                form = form.text(name.to_string(), field.value.trim().to_string());
+            }
+        }
+        let part = reqwest::multipart::Part::bytes(bytes.clone())
+            .file_name(file_name.to_string())
+            .mime_str(mime_type)
+            .map_err(|error| AppError::Validation(format!("MIME 类型无效: {error}")))?;
+        form = form.part(http.file_field.trim().to_string(), part);
+        request.multipart(form).send().await
+    }
+    .map_err(|error| {
+        // 连接被拒是 PicGo-Server 场景最高频的失败：给可操作的提示，
+        // 而不是裸 reqwest 错误（中文用户看不懂 error sending request）。
+        let is_local = http.upload_url.contains("127.0.0.1")
+            || http.upload_url.contains("localhost");
+        if is_local && error.is_connect() {
+            return AppError::Network(format!(
+                "无法连接图床服务（{}）：请确认 PicGo 桌面版（或对应服务）正在运行，且地址端口正确",
+                http.upload_url
+            ));
+        }
+        AppError::Network(format!("HTTP 上传请求失败: {error}"))
+    })?;
+
+    let status = response.status();
+    let text = response.text().await.unwrap_or_default();
+
+    // 敏感值脱敏：header 值 + 响应片段中的凭据统一替换，避免进错误提示。
+    let secrets: Vec<String> = http
+        .headers
+        .iter()
+        .map(|h| h.value.trim().to_string())
+        .filter(|v| v.len() >= 4)
+        .collect();
+    let secrets_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+    let redacted = redact_secrets(&text, &secrets_refs);
+
+    if !status.is_success() {
+        let truncated: String = redacted.chars().take(300).collect();
+        return Err(AppError::Network(format!(
+            "HTTP 上传失败: {} {}",
+            status, truncated
+        )));
+    }
+
+    // 响应解析：优先 JSON 路径提取；PicGo 风格 success:false 也要显式报错。
+    let json: Option<serde_json::Value> = serde_json::from_str(&redacted).ok();
+    if let Some(json) = &json {
+        if json.get("success").and_then(|v| v.as_bool()) == Some(false) {
+            let message = json
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("服务返回 success:false")
+                .to_string();
+            return Err(AppError::Network(format!("图床服务拒绝上传: {message}")));
+        }
+    }
+
+    let url = if let Some(json) = json {
+        let path = http.url_json_path.trim();
+        if !path.is_empty() {
+            extract_url_from_json(&json, path).ok_or_else(|| {
+                AppError::Network(format!(
+                    "响应中未找到 URL（提取路径「{}」无效），响应片段: {}",
+                    path,
+                    redacted.chars().take(200).collect::<String>()
+                ))
+            })?
+        } else {
+            extract_url_from_text(&redacted).ok_or_else(|| {
+                AppError::Network(format!(
+                    "响应正文未包含 http(s) URL，响应片段: {}",
+                    redacted.chars().take(200).collect::<String>()
+                ))
+            })?
+        }
+    } else {
+        extract_url_from_text(&redacted).ok_or_else(|| {
+            AppError::Network(format!(
+                "响应不是 JSON 且正文未包含 http(s) URL，响应片段: {}",
+                redacted.chars().take(200).collect::<String>()
+            ))
+        })?
+    };
+
+    Ok(UploadResult {
+        url,
+        key: object_key.to_string(),
+        provider_id: provider.id.clone(),
+        size: bytes.len() as u64,
+        mime_type: mime_type.to_string(),
+        sha256: sha256_hex(&bytes),
+    })
+}
+
+// ---------------------------------------------------------------------------
 // 索引文件
 // ---------------------------------------------------------------------------
 
@@ -1404,23 +1717,54 @@ pub fn imagebed_list_presets() -> Vec<ImageBedPreset> {
     imagebed_presets().to_vec()
 }
 
-/// 旧版配置曾支持 HTTP 图床 Provider；该类型移除后直接反序列化会因
-/// `kind: "http"` 枚举失配而整体失败。读配置前把 HTTP Provider 剔除，
-/// 其余字段原样保留（配置结构仍兼容旧字段）。
-fn strip_http_providers(content: &str) -> String {
+/// 旧版 HTTP 图床配置迁移（读取前对原始 JSON 做最小修补）。
+///
+/// HTTP 图床恢复后 `kind: "http"` 可直接反序列化；旧版配置把 HTTP 字段
+/// 平铺在 Provider 顶层（而非嵌套 `http` 对象），此时反序列化会丢掉这些
+/// 字段。迁移时把已知的平铺字段搬进 `http` 对象，其余缺失字段由
+/// `#[serde(default)]` 补齐默认值——旧配置的地址/凭据不丢失。
+fn ensure_legacy_http_fields(content: &str) -> String {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(content) else {
         return content.to_string();
     };
+    let mut patched = false;
     if let Some(providers) = value.get_mut("providers").and_then(|v| v.as_array_mut()) {
-        let before = providers.len();
-        providers.retain(|p| p.get("kind").and_then(|k| k.as_str()) != Some("http"));
-        if providers.len() != before {
-            eprintln!(
-                "[Imagebed] 已忽略 {} 个旧版 HTTP 图床 Provider（该类型已移除）",
-                before - providers.len()
-            );
+        for provider in providers {
+            let is_http = provider
+                .get("kind")
+                .and_then(|k| k.as_str())
+                .is_some_and(|k| k == "http");
+            if !is_http || provider.get("http").is_some() {
+                continue;
+            }
+            let mut http = serde_json::Map::new();
+            // 旧版平铺字段（camelCase）搬进嵌套 http 对象
+            for key in [
+                "uploadUrl",
+                "method",
+                "fileField",
+                "bodyFormat",
+                "urlJsonPath",
+                "headers",
+                "extraFields",
+            ] {
+                if let Some(flat) = provider.get(key).cloned() {
+                    if http.get(key).is_none() {
+                        http.insert(key.to_string(), flat);
+                    }
+                }
+            }
+            provider
+                .as_object_mut()
+                .expect("providers 数组项应为 JSON 对象")
+                .insert("http".to_string(), serde_json::Value::Object(http));
+            patched = true;
         }
     }
+    if !patched {
+        return content.to_string();
+    }
+    eprintln!("[Imagebed] 已修补旧版 HTTP 图床 Provider（平铺字段迁入 http 对象）");
     serde_json::to_string(&value).unwrap_or_else(|_| content.to_string())
 }
 
@@ -1431,12 +1775,13 @@ pub fn read_imagebed_config() -> Result<ImageBedConfigFile, AppError> {
         Ok(content) => content,
         Err(_) => return Ok(ImageBedConfigFile::default()),
     };
-    let config: ImageBedConfigFile = serde_json::from_str(&strip_http_providers(&content))
+    let config: ImageBedConfigFile = serde_json::from_str(&ensure_legacy_http_fields(&content))
         .map_err(|error| AppError::Validation(format!("图床配置文件结构无效: {error}")))?;
     // 读的时候也规范化：旧配置/被清空的 region、signingService 会让签名直接失败
     let mut config = config;
     for provider in &mut config.providers {
         normalize_s3_provider(provider);
+        normalize_http_provider(provider);
     }
     // 解密加密字段（内存态为明文），并把旧版明文字段/旧版钥匙串凭据迁移为加密存储
     decrypt_config_credentials(&mut config)?;
@@ -1484,6 +1829,26 @@ fn decrypt_config_credentials(config: &mut ImageBedConfigFile) -> Result<(), App
             } else {
                 s3.session_token = Some(value);
                 needs_migration = true;
+            }
+        }
+    }
+
+    // HTTP 图床的 header 值解密（内存态转明文）；单条失败视为未配置。
+    for provider in &mut config.providers {
+        if provider.kind != ImageBedProviderKind::Http {
+            continue;
+        }
+        for header in &mut provider.http.headers {
+            if header.value.is_empty() || header.value.starts_with(ENCRYPTED_PREFIX) {
+                continue;
+            }
+            if is_plain_credential(&header.value) {
+                if let Ok(plain) = decrypt_secret(&header.value) {
+                    header.value = plain;
+                } else {
+                    eprintln!("[Imagebed] HTTP header 解密失败，视为未配置");
+                    header.value.clear();
+                }
             }
         }
     }
@@ -1563,6 +1928,7 @@ pub fn write_imagebed_config(mut config: ImageBedConfigFile) -> Result<ImageBedC
     // 直到上传时签名失败才暴露，且错误信息看不出是字段缺失。
     for provider in &mut config.providers {
         normalize_s3_provider(provider);
+        normalize_http_provider(provider);
     }
     validate_imagebed_config(&config)?;
 
@@ -1570,7 +1936,11 @@ pub fn write_imagebed_config(mut config: ImageBedConfigFile) -> Result<ImageBedC
     let inline_credentials = config
         .providers
         .iter()
-        .filter(|p| p.s3.secret_access_key.as_deref().is_some_and(|v| !v.is_empty()))
+        .filter(|p| {
+            p.s3.secret_access_key.as_deref().is_some_and(|v| !v.is_empty())
+                || p.kind == ImageBedProviderKind::Http
+                    && p.http.headers.iter().any(|h| !h.value.is_empty())
+        })
         .count();
     eprintln!(
         "[Imagebed] 保存配置：{} 个 Provider，其中 {} 个携带明文凭据（将加密落盘）",
@@ -1597,6 +1967,11 @@ pub fn write_imagebed_config(mut config: ImageBedConfigFile) -> Result<ImageBedC
     for provider in &mut returned.providers {
         clear_secret_field(provider, "secretAccessKey");
         clear_secret_field(provider, "sessionToken");
+        if provider.kind == ImageBedProviderKind::Http {
+            for header in &mut provider.http.headers {
+                header.value.clear();
+            }
+        }
     }
     Ok(returned)
 }
@@ -1640,18 +2015,25 @@ pub fn imagebed_credential_present(provider_id: String, key: String) -> Result<b
         .providers
         .iter()
         .find(|p| p.id == provider_id)
-        .map(|provider| match key.as_str() {
-            "secretAccessKey" => provider
-                .s3
-                .secret_access_key
-                .as_deref()
-                .is_some_and(|v| !v.is_empty()),
-            "sessionToken" => provider
-                .s3
-                .session_token
-                .as_deref()
-                .is_some_and(|v| !v.is_empty()),
-            _ => false,
+        .map(|provider| {
+            if let Some(name) = key.strip_prefix("header:") {
+                // HTTP header 凭据（Bearer Token 等）
+                return provider.kind == ImageBedProviderKind::Http
+                    && provider.http.headers.iter().any(|h| h.name == name && !h.value.is_empty());
+            }
+            match key.as_str() {
+                "secretAccessKey" => provider
+                    .s3
+                    .secret_access_key
+                    .as_deref()
+                    .is_some_and(|v| !v.is_empty()),
+                "sessionToken" => provider
+                    .s3
+                    .session_token
+                    .as_deref()
+                    .is_some_and(|v| !v.is_empty()),
+                _ => false,
+            }
         })
         .unwrap_or(false))
 }
@@ -1665,7 +2047,21 @@ fn persist_config_file(config: &ImageBedConfigFile) -> Result<(), AppError> {
 }
 
 /// 把凭据值写进配置结构（旧版钥匙串迁移兜底）。
+/// HTTP header 凭据以 `header:<名称>` 为键写入（前端 persistCredentials 使用）。
 fn set_secret_field(provider: &mut ImageBedProviderConfig, key: &str, value: &str) {
+    if provider.kind == ImageBedProviderKind::Http {
+        if let Some(name) = key.strip_prefix("header:") {
+            let name = name.trim();
+            if !name.is_empty() {
+                provider.http.headers.retain(|h| h.name != name);
+                provider.http.headers.push(ImageBedHttpHeader {
+                    name: name.to_string(),
+                    value: value.to_string(),
+                });
+                return;
+            }
+        }
+    }
     match key {
         "secretAccessKey" => provider.s3.secret_access_key = Some(value.to_string()),
         "sessionToken" => provider.s3.session_token = Some(value.to_string()),
@@ -1708,24 +2104,38 @@ pub async fn imagebed_test_upload(provider_id: String) -> Result<ImageBedTestRes
         .find(|p| p.id == provider_id)
         .ok_or_else(|| AppError::validation(format!("Provider 不存在或已删除: {provider_id}")))?;
 
-    // 预检：凭据缺失时返回结构化结果而非 Err，让 UI 能显示具体原因
-    if let Err(e) = read_s3_secret(&provider_id) {
-        return Ok(ImageBedTestResult {
-            ok: false,
-            url: format!("读取 Secret Access Key 失败：{e}"),
-        });
+    // 预检：S3 凭据缺失时返回结构化结果而非 Err，让 UI 能显示具体原因
+    if provider.kind == ImageBedProviderKind::S3 {
+        if let Err(e) = read_s3_secret(&provider_id) {
+            return Ok(ImageBedTestResult {
+                ok: false,
+                url: format!("读取 Secret Access Key 失败：{e}"),
+            });
+        }
     }
 
     let test_png = general_purpose::STANDARD.encode(&include_bytes!("../../test_data/1x1.png")[..]);
-    let result = s3_upload(
-        provider,
-        "test/test.png",
-        "test.png",
-        "image/png",
-        &test_png,
-        config.global.allow_local_endpoint,
-    )
-    .await;
+    let result = if provider.kind == ImageBedProviderKind::Http {
+        http_upload(
+            provider,
+            "test/test.png",
+            "test.png",
+            "image/png",
+            &test_png,
+            config.global.allow_local_endpoint,
+        )
+        .await
+    } else {
+        s3_upload(
+            provider,
+            "test/test.png",
+            "test.png",
+            "image/png",
+            &test_png,
+            config.global.allow_local_endpoint,
+        )
+        .await
+    };
 
     match result {
         Ok(upload_result) => Ok(ImageBedTestResult {
@@ -1750,15 +2160,27 @@ pub async fn imagebed_upload(request: UploadImageRequest) -> Result<UploadResult
             AppError::validation(format!("Provider 不存在或已删除: {}", request.provider_id))
         })?;
 
-    let result = s3_upload(
-        provider,
-        &request.object_key,
-        &request.file_name,
-        &request.mime_type,
-        &request.base64,
-        config.global.allow_local_endpoint,
-    )
-    .await;
+    let result = if provider.kind == ImageBedProviderKind::Http {
+        http_upload(
+            provider,
+            &request.object_key,
+            &request.file_name,
+            &request.mime_type,
+            &request.base64,
+            config.global.allow_local_endpoint,
+        )
+        .await
+    } else {
+        s3_upload(
+            provider,
+            &request.object_key,
+            &request.file_name,
+            &request.mime_type,
+            &request.base64,
+            config.global.allow_local_endpoint,
+        )
+        .await
+    };
 
     let upload_result = result?;
 
@@ -1983,6 +2405,15 @@ pub async fn imagebed_delete(
         .find(|p| p.id == provider_id)
         .ok_or_else(|| AppError::validation(format!("Provider 不存在或已删除: {provider_id}")))?;
 
+    // HTTP 图床（自定义接口 / PicGo-Server）没有删除 API：远端对象只能
+    // 在服务商侧清理，本地记录照常删除，避免 UI 误提示「已删除远端」。
+    if provider.kind == ImageBedProviderKind::Http {
+        if let Err(e) = remove_index_record(&provider_id, &key) {
+            eprintln!("[imagebed] 删除索引记录失败: {e}");
+        }
+        return Ok(ImageBedDeleteResult { remote_deleted: false });
+    }
+
     let s3 = &provider.s3;
     validate_s3_endpoint(s3, config.global.allow_local_endpoint)?;
     let secret = read_s3_secret(&provider_id)?;
@@ -2107,8 +2538,8 @@ fn now_ms() -> u64 {
 mod tests {
     use super::*;
     use crate::models::{
-        ImageBedConfigFile, ImageBedGlobalConfig, ImageBedProviderConfig, ImageBedProviderKind,
-        ImageBedS3Provider,
+        ImageBedConfigFile, ImageBedGlobalConfig, ImageBedHttpHeader, ImageBedHttpProvider,
+        ImageBedProviderConfig, ImageBedProviderKind, ImageBedS3Provider,
     };
 
     fn s3_provider(id: &str, name: &str) -> ImageBedProviderConfig {
@@ -2135,6 +2566,30 @@ mod tests {
                 public_domain: String::new(),
                 acl: None,
             },
+            http: ImageBedHttpProvider::default(),
+        }
+    }
+
+    fn http_provider(id: &str, name: &str) -> ImageBedProviderConfig {
+        ImageBedProviderConfig {
+            id: id.to_string(),
+            preset_id: "custom-http".to_string(),
+            name: name.to_string(),
+            kind: ImageBedProviderKind::Http,
+            enabled: true,
+            s3: ImageBedS3Provider::default(),
+            http: ImageBedHttpProvider {
+                upload_url: "https://img.example.com/upload".to_string(),
+                method: "POST".to_string(),
+                file_field: "file".to_string(),
+                body_format: "multipart".to_string(),
+                url_json_path: "data.url".to_string(),
+                headers: vec![ImageBedHttpHeader {
+                    name: "Authorization".to_string(),
+                    value: "Bearer test-token".to_string(),
+                }],
+                extra_fields: vec![],
+            },
         }
     }
 
@@ -2154,7 +2609,7 @@ mod tests {
 
     #[test]
     fn validates_s3_provider() {
-        assert!(validate_provider(&s3_provider("test", "Test S3")).is_ok());
+        assert!(validate_provider(&s3_provider("test", "Test S3"), false).is_ok());
     }
 
     #[test]
@@ -2162,14 +2617,14 @@ mod tests {
         // secret 校验移到实际上传时，保存配置不强制要求
         let mut provider = s3_provider("test", "Test S3");
         provider.s3.secret_access_key = None;
-        assert!(validate_provider(&provider).is_ok());
+        assert!(validate_provider(&provider, false).is_ok());
     }
 
     #[test]
     fn rejects_s3_provider_without_bucket() {
         let mut provider = s3_provider("test", "Test S3");
         provider.s3.bucket = String::new();
-        assert!(validate_provider(&provider).is_err());
+        assert!(validate_provider(&provider, false).is_err());
     }
 
     #[test]
@@ -2395,25 +2850,181 @@ mod tests {
     }
 
     #[test]
-    fn strip_http_providers_drops_legacy_http_kind() {
-        // 旧版配置里的 HTTP Provider 必须被过滤，其余 Provider 保留
+    fn ensure_legacy_http_fields_patches_flat_legacy_http() {
+        // 旧版配置把 HTTP 字段平铺在 Provider 顶层（无嵌套 http 对象）：
+        // 迁移函数补一个空 http 对象，反序列化时 #[serde(default)] 补齐默认值，
+        // Provider 不再整体丢失。
         let raw = r#"{
           "configVersion": 1,
           "global": { "enabled": true },
           "providers": [
             { "id": "legacy-http", "presetId": "", "name": "旧 HTTP 图床",
               "kind": "http", "enabled": true,
-              "http": { "uploadUrl": "https://example.com/upload" } },
+              "uploadUrl": "https://example.com/upload" },
             { "id": "minio-1", "presetId": "minio", "name": "MinIO",
               "kind": "s3", "enabled": true,
               "s3": { "endpoint": "minio.chmrc.cn", "bucket": "b" } }
           ]
         }"#;
-        let stripped = strip_http_providers(raw);
-        let config: ImageBedConfigFile =
-            serde_json::from_str(&stripped).expect("过滤后应可反序列化");
-        assert_eq!(config.providers.len(), 1);
-        assert_eq!(config.providers[0].id, "minio-1");
+        let patched = ensure_legacy_http_fields(raw);
+        let mut config: ImageBedConfigFile =
+            serde_json::from_str(&patched).expect("修补后应可反序列化");
+        // 运行时规范化补齐默认字段（与 read_imagebed_config 同一路径）
+        for provider in &mut config.providers {
+            normalize_http_provider(provider);
+        }
+        assert_eq!(config.providers.len(), 2);
+        let http = &config.providers[0];
+        assert_eq!(http.id, "legacy-http");
+        assert_eq!(http.kind, ImageBedProviderKind::Http);
+        assert_eq!(http.http.upload_url, "https://example.com/upload");
+        assert_eq!(http.http.file_field, "file", "默认字段应补齐");
+        assert_eq!(http.http.method, "POST", "默认方法应补齐");
+        assert_eq!(http.http.body_format, "multipart", "默认请求体格式应补齐");
+    }
+
+    #[test]
+    fn ensure_legacy_http_fields_is_noop_for_current_config() {
+        // 已有嵌套 http 对象的配置原样返回（字节级等价，仅无变化时）。
+        let raw = r#"{
+          "configVersion": 2,
+          "providers": [
+            { "id": "picgo-1", "kind": "http", "http": { "uploadUrl": "http://127.0.0.1:36677/upload", "fileField": "files" } }
+          ]
+        }"#;
+        assert_eq!(ensure_legacy_http_fields(raw), raw);
+    }
+
+    #[test]
+    fn http_presets_are_listed() {
+        let picgo = preset_by_id("picgo-server").expect("picgo-server 预设应存在");
+        assert_eq!(picgo.http.as_ref().unwrap().upload_url, "http://127.0.0.1:36677/upload");
+        assert_eq!(picgo.http.as_ref().unwrap().file_field, "files");
+        assert_eq!(picgo.http.as_ref().unwrap().url_json_path, "result/0");
+        assert!(preset_by_id("custom-http").is_some());
+        // S3 预设不携带 http 预设
+        assert!(preset_by_id("minio").unwrap().http.is_none());
+    }
+
+    #[test]
+    fn extract_url_from_json_supports_pointer_and_array_index() {
+        let value: serde_json::Value = serde_json::from_str(
+            r#"{"success":true,"result":["https://cdn.example.com/a.png","https://cdn.example.com/b.png"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            extract_url_from_json(&value, "result/0").as_deref(),
+            Some("https://cdn.example.com/a.png")
+        );
+        assert_eq!(
+            extract_url_from_json(&value, "result/1").as_deref(),
+            Some("https://cdn.example.com/b.png")
+        );
+        assert_eq!(extract_url_from_json(&value, "result").is_none(), true);
+
+        let value: serde_json::Value = serde_json::from_str(
+            r#"{"data":{"url":"https://img.example.com/x.jpg"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            extract_url_from_json(&value, "data.url").as_deref(),
+            Some("https://img.example.com/x.jpg")
+        );
+        assert_eq!(
+            extract_url_from_json(&value, "data/url").as_deref(),
+            Some("https://img.example.com/x.jpg")
+        );
+        // 无效路径 / 非 http(s) 值 → None
+        assert_eq!(extract_url_from_json(&value, "data.missing").is_none(), true);
+        assert_eq!(extract_url_from_json(&value, "").is_none(), true);
+        let bad: serde_json::Value = serde_json::from_str(r#"{"url":"/relative/path.png"}"#).unwrap();
+        assert_eq!(extract_url_from_json(&bad, "url").is_none(), true);
+    }
+
+    #[test]
+    fn extract_url_from_text_finds_first_http_url() {
+        assert_eq!(
+            extract_url_from_text("uploaded https://cdn.example.com/photo.png done")
+                .as_deref(),
+            Some("https://cdn.example.com/photo.png")
+        );
+        assert_eq!(extract_url_from_text("no link here").is_none(), true);
+    }
+
+    #[test]
+    fn redact_secrets_masks_header_values() {
+        let text = "error: token abcdefgh1234 leaked";
+        assert_eq!(redact_secrets(text, &["abcdefgh1234"]), "error: token *** leaked");
+        // 过短的值不替换（避免误伤，如 "Bearer "）
+        assert_eq!(redact_secrets("Bearer ok", &["ok"]), "Bearer ok");
+    }
+
+    #[test]
+    fn validate_http_provider_requires_url_and_blocks_local() {
+        // 上传地址为空 → 报错
+        let mut provider = http_provider("test", "Test HTTP");
+        provider.http.upload_url = String::new();
+        assert!(validate_provider(&provider, false).is_err());
+
+        // localhost 地址默认被 SSRF 拦截
+        let mut provider = http_provider("test", "Test HTTP");
+        provider.http.upload_url = "http://127.0.0.1:36677/upload".to_string();
+        assert!(validate_provider(&provider, false).is_err(), "未开启 allow_local 时 localhost 应被拦截");
+        assert!(validate_provider(&provider, true).is_ok(), "开启 allow_local 后放行");
+
+        // 非法请求体格式 → 报错
+        let mut provider = http_provider("test", "Test HTTP");
+        provider.http.body_format = "form".to_string();
+        assert!(validate_provider(&provider, true).is_err());
+
+        // 非 http(s) 协议 → 报错
+        let mut provider = http_provider("test", "Test HTTP");
+        provider.http.upload_url = "ftp://example.com/upload".to_string();
+        assert!(validate_provider(&provider, true).is_err());
+    }
+
+    #[test]
+    fn normalize_http_provider_fills_defaults() {
+        let mut provider = http_provider("test", "Test HTTP");
+        provider.http.method = String::new();
+        provider.http.file_field = String::new();
+        provider.http.body_format = String::new();
+        provider.http.url_json_path = "  ".to_string();
+        provider.http.headers.push(ImageBedHttpHeader {
+            name: "  ".to_string(),
+            value: "token".to_string(),
+        });
+        normalize_http_provider(&mut provider);
+        assert_eq!(provider.http.method, "POST");
+        assert_eq!(provider.http.file_field, "file");
+        assert_eq!(provider.http.body_format, "multipart");
+        assert_eq!(provider.http.url_json_path, "");
+        assert_eq!(provider.http.headers.len(), 1, "空 header 名应被清理，保留 Authorization");
+        assert_eq!(provider.http.headers[0].name, "Authorization");
+    }
+
+    #[test]
+    fn encrypt_decrypt_http_headers_roundtrip() {
+        let mut provider = http_provider("test", "Test HTTP");
+        provider.http.headers = vec![ImageBedHttpHeader {
+            name: "Authorization".to_string(),
+            value: "Bearer supersecret".to_string(),
+        }];
+        let mut config = ImageBedConfigFile::default();
+        config.providers.push(provider.clone());
+        // 明文凭据加密落盘
+        encrypt_plain_credentials_in_config(&mut config).unwrap();
+        let stored = &config.providers[0].http.headers[0].value;
+        assert!(
+            stored.starts_with("enc:v1:"),
+            "header 值应加密落盘: {stored}"
+        );
+        // 模拟读取：解密回明文
+        let mut loaded = config.clone();
+        loaded.providers[0].http.headers[0].value = "enc:v1:placeholder".to_string();
+        // 用真实解密路径验证
+        let plain = decrypt_secret(stored).unwrap();
+        assert_eq!(plain, "Bearer supersecret");
     }
     #[test]
     fn set_and_clear_secret_field_roundtrip() {
@@ -2979,10 +3590,83 @@ mod tests {
         let mut provider = s3_provider("qiniu-1", "七牛云 Kodo");
         provider.s3.public_url_template = "https://{domain}/{key}".to_string();
         assert!(
-            validate_provider(&provider).is_err(),
+            validate_provider(&provider, false).is_err(),
             "模板使用 {{domain}} 但未填下载域名时必须报错"
         );
         provider.s3.public_domain = "img.example.com".to_string();
-        assert!(validate_provider(&provider).is_ok());
+        assert!(validate_provider(&provider, false).is_ok());
+    }
+
+    /// 起一个只回固定响应的 mock 图床服务，返回其 base URL。
+    async fn spawn_mock_server(response: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 8192];
+            let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await; // 吞掉请求
+            use tokio::io::AsyncWriteExt;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                response.len()
+            );
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.write_all(response.as_bytes()).await;
+            let _ = stream.flush().await;
+        });
+        format!("http://{addr}/upload")
+    }
+
+    #[tokio::test]
+    async fn http_upload_multipart_sends_file_and_authorization_header() {
+        let url = spawn_mock_server(
+            r#"{"success":true,"result":["http://mock.example.com/pasted-1.png"]}"#,
+        )
+        .await;
+        let mut provider = http_provider("test", "Test HTTP");
+        provider.http.upload_url = url;
+        provider.http.url_json_path = "result/0".to_string();
+
+        let png = general_purpose::STANDARD.encode(&include_bytes!("../../test_data/1x1.png")[..]);
+        let result = http_upload(
+            &provider,
+            "md-writer/test/pasted-1.png",
+            "pasted-1.png",
+            "image/png",
+            &png,
+            true, // allow_local：mock 服务器在本机
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.url, "http://mock.example.com/pasted-1.png");
+        assert_eq!(result.provider_id, "test");
+        assert_eq!(result.size, 70);
+    }
+
+    #[tokio::test]
+    async fn http_upload_reports_service_rejection() {
+        // PicGo 风格 success:false → 结构化错误而非误判成功
+        let url = spawn_mock_server(r#"{"success":false,"message":"token 无效"}"#).await;
+        let mut provider = http_provider("test", "Test HTTP");
+        provider.http.upload_url = url;
+
+        let png = general_purpose::STANDARD.encode(&include_bytes!("../../test_data/1x1.png")[..]);
+        let err = http_upload(&provider, "k", "f.png", "image/png", &png, true)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("token 无效"), "错误应带服务端原因: {err}");
+    }
+
+    #[tokio::test]
+    async fn http_upload_blocks_local_endpoint_when_not_allowed() {
+        // allow_local=false 时 localhost 端点被 SSRF 拦截，请求根本不会发出
+        let mut provider = http_provider("test", "Test HTTP");
+        provider.http.upload_url = "http://127.0.0.1:36677/upload".to_string();
+        let png = general_purpose::STANDARD.encode(&include_bytes!("../../test_data/1x1.png")[..]);
+        let err = http_upload(&provider, "k", "f.png", "image/png", &png, false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("本机或内网"), "应提示开启 allow_local: {err}");
     }
 }

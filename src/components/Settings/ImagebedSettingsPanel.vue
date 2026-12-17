@@ -88,14 +88,25 @@ const publicUrlHint = computed(() => {
 
 const global = computed(() => store.config.global);
 
-/** 可用的 S3 预设（presetId 非空）。 */
-const s3Presets = computed(() => store.presets.filter((p) => p.presetId));
+/** S3 类预设（presetId 非空且无 http 预设）。 */
+const s3Presets = computed(() => store.presets.filter((p) => p.presetId && !p.http));
+
+/** HTTP 类预设（PicGo-Server / 自定义 HTTP）。 */
+const httpPresets = computed(() => store.presets.filter((p) => p.http));
 
 function selectProvider(id: string) {
   selectedProviderId.value = id;
   isEditingProvider.value = true;
   testResult.value = null;
-  void store.refreshCredentialStatus(id);
+  const provider = store.providerById(id);
+  // HTTP Provider 查询第一个 header 的写入状态；S3 查询 secretAccessKey。
+  const queryKey =
+    provider?.kind === 'http'
+      ? provider.http.headers[0]
+        ? `header:${provider.http.headers[0].name}`
+        : 'secretAccessKey'
+      : 'secretAccessKey';
+  void store.refreshCredentialStatus(id, queryKey);
 }
 
 function addProvider() {
@@ -121,20 +132,25 @@ function deleteProvider(id: string) {
 async function handleDeleteProvider(id: string) {
   const provider = store.providerById(id);
   const name = provider?.name ?? id;
-  const confirmed = await confirm(`确定删除图床 Provider「${name}」吗？其保存的凭据也会一并删除，不可恢复。`, {
-    title: '删除确认',
-    kind: 'warning',
-    okLabel: '删除',
-    cancelLabel: '取消',
-  });
+  const confirmed = await confirm(
+    `确定删除图床 Provider「${name}」吗？其保存的凭据也会一并删除，不可恢复。`,
+    {
+      title: '删除确认',
+      kind: 'warning',
+      okLabel: '删除',
+      cancelLabel: '取消',
+    },
+  );
   if (!confirmed) return;
   deleteProvider(id);
 }
 
-/** 输入框里的密钥草稿：作为独立事实来源，避免保存/加载流程把刚输入的值抹掉。 */
+/** 输入框里的密钥草稿：S3 是单值（secretAccessKey），
+ *  HTTP 是按 header 名索引的 map（Bearer Token 等）。 */
 const secretDraft = ref<Record<string, string>>({});
+const headerDraft = ref<Record<string, Record<string, string>>>({});
 
-/** 显示用的密钥值：优先本次会话输入，其次配置里的值。 */
+/** 显示用的密钥值（S3）：优先本次会话输入，其次配置里的值。 */
 function secretValue(providerId: string): string {
   if (providerId in secretDraft.value) {
     return secretDraft.value[providerId] ?? '';
@@ -143,10 +159,34 @@ function secretValue(providerId: string): string {
   return provider?.s3?.secretAccessKey ?? '';
 }
 
+/** 显示用的 HTTP header 值：优先本次会话输入，其次配置里的值。 */
+function headerValue(providerId: string, name: string): string {
+  const drafted = headerDraft.value[providerId]?.[name];
+  if (drafted !== undefined) return drafted;
+  const provider = store.providerById(providerId);
+  return provider?.kind === 'http'
+    ? (provider.http.headers.find((h) => h.name === name)?.value ?? '')
+    : '';
+}
+
 /** 输入即同步到 store 与草稿。 */
 function updateSecret(providerId: string, value: string) {
   secretDraft.value = { ...secretDraft.value, [providerId]: value };
   store.updateProviderS3(providerId, { secretAccessKey: value });
+}
+
+/** 输入即同步到 store 与草稿（HTTP header）。 */
+function updateHeader(providerId: string, name: string, value: string) {
+  headerDraft.value = {
+    ...headerDraft.value,
+    [providerId]: { ...(headerDraft.value[providerId] ?? {}), [name]: value },
+  };
+  const existing = store.providerById(providerId);
+  const headers =
+    existing?.kind === 'http'
+      ? existing.http.headers.map((h) => (h.name === name ? { ...h, value } : h))
+      : [];
+  store.updateProviderHttp(providerId, { headers });
 }
 
 /** 从事件里安全取输入值：模板内联表达式无法对 e.target 做类型收窄。 */
@@ -159,11 +199,21 @@ function inputValue(event: Event): string {
 const credentialHint = computed(() => {
   const provider = selectedProvider.value;
   if (!provider) return '';
+  if (provider.kind === 'http') {
+    // HTTP：展示第一个 header 的写入状态（与 S3 凭据同一提示位）
+    const tokenHeader = provider.http.headers[0];
+    if (!tokenHeader) return '';
+    const status = store.credentialStatusOf(provider.id);
+    if (status && status.key === `header:${tokenHeader.name}`) {
+      if (status.stored === 'encrypted') return '✓ Token 已加密保存到配置文件';
+      if (status.stored === 'saved') return '✓ 已保存过 Token（本地加密配置）；如需更换请重新输入';
+      return `⚠ Token 加密保存失败，暂以明文保留${status.error ? `（${status.error}）` : ''}`;
+    }
+    return '尚未写入——点「保存配置」或让输入框失焦即可写入';
+  }
   const status = store.credentialStatusOf(provider.id);
   if (!status || status.key !== 'secretAccessKey') {
-    return provider.s3?.secretAccessKey
-      ? '尚未写入——点「保存配置」或让输入框失焦即可写入'
-      : '';
+    return provider.s3?.secretAccessKey ? '尚未写入——点「保存配置」或让输入框失焦即可写入' : '';
   }
   if (status.stored === 'encrypted') {
     return '✓ 已加密保存到配置文件';
@@ -183,15 +233,35 @@ const credentialHintClass = computed(() => {
 /** 输入框失焦时先把配置落盘，再把密钥加密写入配置文件，避免密钥只存在于内存里。 */
 async function persistSecret(providerId: string) {
   const provider = store.providerById(providerId);
-  if (!provider || provider.kind !== 's3') return;
-  const secret = secretDraft.value[providerId] ?? provider.s3?.secretAccessKey ?? '';
-  if (!secret) return;
-  // 草稿回填到配置，确保保存时携带最新值
-  store.updateProviderS3(providerId, { secretAccessKey: secret });
-  try {
-    await store.save();
-  } catch (error) {
-    console.error('[Imagebed] 自动写入凭据失败:', error);
+  if (!provider) return;
+  if (provider.kind === 's3') {
+    const secret = secretDraft.value[providerId] ?? provider.s3?.secretAccessKey ?? '';
+    if (!secret) return;
+    // 草稿回填到配置，确保保存时携带最新值
+    store.updateProviderS3(providerId, { secretAccessKey: secret });
+    try {
+      await store.save();
+    } catch (error) {
+      console.error('[Imagebed] 自动写入凭据失败:', error);
+    }
+    return;
+  }
+  // HTTP：header 草稿回填后整体保存（persistCredentials 会逐条加密写入）
+  if (provider.kind === 'http') {
+    const drafted = headerDraft.value[providerId];
+    if (!drafted) return;
+    const headers = provider.http.headers.map((h) => {
+      const v = drafted[h.name];
+      return v !== undefined ? { ...h, value: v } : h;
+    });
+    if (headers.some((h) => h.value.trim())) {
+      store.updateProviderHttp(providerId, { headers });
+      try {
+        await store.save();
+      } catch (error) {
+        console.error('[Imagebed] 自动写入凭据失败:', error);
+      }
+    }
   }
 }
 
@@ -205,10 +275,22 @@ async function handleTestUpload() {
     if (!selectedProvider.value.enabled) {
       store.updateProvider(providerId, { enabled: true });
     }
-    // 草稿回填：确保本次输入框里的密钥一起提交
-    const drafted = secretDraft.value[providerId];
-    if (drafted) {
-      store.updateProviderS3(providerId, { secretAccessKey: drafted });
+    if (selectedProvider.value.kind === 's3') {
+      // 草稿回填：确保本次输入框里的密钥一起提交
+      const drafted = secretDraft.value[providerId];
+      if (drafted) {
+        store.updateProviderS3(providerId, { secretAccessKey: drafted });
+      }
+    } else {
+      // HTTP：header 草稿回填
+      const drafted = headerDraft.value[providerId];
+      if (drafted) {
+        const headers = selectedProvider.value.http.headers.map((h) => {
+          const v = drafted[h.name];
+          return v !== undefined ? { ...h, value: v } : h;
+        });
+        store.updateProviderHttp(providerId, { headers });
+      }
     }
     // 先保存配置（内含凭据加密落盘），让 Rust 端能读到最新 Provider + 凭据
     await store.save();
@@ -362,12 +444,23 @@ function updateGlobal(patch: Partial<typeof global.value>) {
       <!-- 添加表单 -->
       <div v-if="showAddForm" class="imagebed-add-form">
         <select v-model="addFormPresetId" class="imagebed-select">
-          <option value="">选择 S3 预设...</option>
-          <option v-for="p in s3Presets" :key="p.presetId" :value="p.presetId">
-            {{ p.displayName }}
-          </option>
+          <option value="">选择预设...</option>
+          <optgroup label="对象存储（S3 兼容）">
+            <option v-for="p in s3Presets" :key="p.presetId" :value="p.presetId">
+              {{ p.displayName }}
+            </option>
+          </optgroup>
+          <optgroup label="HTTP 图床">
+            <option v-for="p in httpPresets" :key="p.presetId" :value="p.presetId">
+              {{ p.http!.displayName }}
+            </option>
+          </optgroup>
         </select>
-        <button class="imagebed-btn imagebed-btn-primary" @click="addProvider" :disabled="!addFormPresetId">
+        <button
+          class="imagebed-btn imagebed-btn-primary"
+          @click="addProvider"
+          :disabled="!addFormPresetId"
+        >
           创建
         </button>
       </div>
@@ -386,6 +479,9 @@ function updateGlobal(patch: Partial<typeof global.value>) {
       >
         <div class="imagebed-provider-info">
           <span class="imagebed-provider-name">{{ provider.name }}</span>
+          <span v-if="provider.kind === 'http'" class="imagebed-badge imagebed-badge-http"
+            >HTTP</span
+          >
           <span v-if="store.isDefaultProvider(provider.id)" class="imagebed-badge">默认</span>
           <span v-if="!provider.enabled" class="imagebed-badge imagebed-badge-off">未启用</span>
         </div>
@@ -403,7 +499,10 @@ function updateGlobal(patch: Partial<typeof global.value>) {
           >
             设为默认
           </button>
-          <button class="imagebed-btn imagebed-btn-sm imagebed-btn-danger" @click="handleDeleteProvider(provider.id)">
+          <button
+            class="imagebed-btn imagebed-btn-sm imagebed-btn-danger"
+            @click="handleDeleteProvider(provider.id)"
+          >
             删除
           </button>
         </div>
@@ -426,126 +525,234 @@ function updateGlobal(patch: Partial<typeof global.value>) {
     <section v-if="selectedProvider && isEditingProvider" class="imagebed-section">
       <div class="imagebed-section-header">
         <h3 class="imagebed-section-title">编辑：{{ selectedProvider.name }}</h3>
-        <button class="imagebed-btn imagebed-btn-sm" @click="isEditingProvider = false">收起</button>
+        <button class="imagebed-btn imagebed-btn-sm" @click="isEditingProvider = false">
+          收起
+        </button>
       </div>
       <span v-if="selectedPreset?.note" class="imagebed-hint imagebed-preset-note">
         {{ selectedPreset.note }}
       </span>
       <div v-if="isQiniuPreset" class="imagebed-alert" role="alert">
-        <strong>不支持私有桶：</strong>七牛空间的访问控制必须设为「公开」。私有空间需要七牛自有签名下载（非 S3 兼容协议），上传后的图片将无法显示或回读。
+        <strong>不支持私有桶：</strong
+        >七牛空间的访问控制必须设为「公开」。私有空间需要七牛自有签名下载（非 S3
+        兼容协议），上传后的图片将无法显示或回读。
       </div>
       <div v-if="isAwsPreset" class="imagebed-alert" role="alert">
-        <strong>新桶默认私有：</strong>AWS 新桶默认开启 Block Public Access 且禁用 ACL，上传后公网 URL 会返回 403
-        AccessDenied。请到 S3 控制台「权限」关闭「阻止公共访问」，并添加存储桶策略允许
-        <code>s3:GetObject</code>（资源 <code>arn:aws:s3:::桶名/*</code>）；自动创建出的桶同样需要此设置。
+        <strong>新桶默认私有：</strong>AWS 新桶默认开启 Block Public Access 且禁用 ACL，上传后公网
+        URL 会返回 403 AccessDenied。请到 S3
+        控制台「权限」关闭「阻止公共访问」，并添加存储桶策略允许 <code>s3:GetObject</code>（资源
+        <code>arn:aws:s3:::桶名/*</code>）；自动创建出的桶同样需要此设置。
       </div>
 
       <!-- S3 配置 -->
-      <div class="imagebed-row">
-        <label class="imagebed-label">Scheme</label>
-        <select
-          :value="selectedProvider.s3.scheme"
-          @change="(e) => store.updateProviderS3(selectedProvider!.id, { scheme: inputValue(e) })"
-          class="imagebed-select imagebed-select-sm"
-        >
-          <option value="https">https</option>
-          <option value="http">http</option>
-        </select>
-        <span class="imagebed-hint">MinIO 本地常为 http</span>
-      </div>
-      <div class="imagebed-row">
-        <label class="imagebed-label">Endpoint</label>
-        <input
-          :value="selectedProvider.s3.endpoint"
-          @input="(e) => updateEndpoint(selectedProvider!.id, inputValue(e))"
-          class="imagebed-input"
-          :placeholder="selectedPreset?.endpoint || 's3.example.com'"
-        />
-        <span class="imagebed-hint">不含 http(s):// 前缀</span>
-      </div>
-      <div class="imagebed-row">
-        <label class="imagebed-label">Bucket</label>
-        <input
-          :value="selectedProvider.s3.bucket"
-          @input="(e) => store.updateProviderS3(selectedProvider!.id, { bucket: inputValue(e) })"
-          class="imagebed-input"
-        />
-        <span class="imagebed-hint">{{ bucketHint }}</span>
-      </div>
-      <div class="imagebed-row">
-        <label class="imagebed-label">Region</label>
-        <input
-          :value="selectedProvider.s3.region"
-          @input="(e) => updateRegion(selectedProvider!.id, inputValue(e))"
-          class="imagebed-input"
-          :placeholder="selectedPreset?.region || 'us-east-1'"
-        />
-        <span class="imagebed-hint">
-          留空保存后自动补 {{ selectedPreset?.region || 'us-east-1' }}（SigV4 必填，空值会签名失败）
-        </span>
-      </div>
-      <div class="imagebed-row">
-        <label class="imagebed-label">Access Key ID</label>
-        <input
-          :value="selectedProvider.s3.accessKeyId"
-          @input="(e) => store.updateProviderS3(selectedProvider!.id, { accessKeyId: inputValue(e) })"
-          class="imagebed-input"
-        />
-      </div>
-      <div class="imagebed-row">
-        <label class="imagebed-label">Secret Access Key</label>
-        <input
-          type="password"
-          :value="secretValue(selectedProvider.id)"
-          @input="(e) => updateSecret(selectedProvider!.id, inputValue(e))"
-          @change="() => persistSecret(selectedProvider!.id)"
-          class="imagebed-input"
-          placeholder="加密保存到配置文件"
-        />
-        <span v-if="credentialHint" class="imagebed-hint" :class="credentialHintClass">
-          {{ credentialHint }}
-        </span>
-      </div>
-      <div v-if="isQiniuPreset" class="imagebed-row">
-        <label class="imagebed-label">下载域名</label>
-        <input
-          :value="selectedProvider.s3.publicDomain ?? ''"
-          @input="(e) => store.updateProviderS3(selectedProvider!.id, { publicDomain: inputValue(e) })"
-          class="imagebed-input"
-          placeholder="img.example.com"
-        />
-        <span class="imagebed-hint warn">
-          空间绑定的 CDN/源站域名（不要填 S3 Endpoint；测试域名仅 30 天有效）
-        </span>
-      </div>
-      <div class="imagebed-row">
-        <label class="imagebed-label">公网 URL 模板</label>
-        <input
-          :value="selectedProvider.s3.publicUrlTemplate"
-          @input="(e) => store.updateProviderS3(selectedProvider!.id, { publicUrlTemplate: inputValue(e) })"
-          class="imagebed-input"
-          :placeholder="selectedPreset?.publicUrlTemplate || 'https://{bucket}.{endpoint}/{key}'"
-        />
-        <span class="imagebed-hint" :class="{ warn: isQiniuPreset }">{{ publicUrlHint }}</span>
-      </div>
-      <div class="imagebed-row">
-        <label class="imagebed-label">Path Style</label>
-        <SettingsSwitch
-          label="Path Style"
-          :model-value="selectedProvider.s3.pathStyle"
-          @update:model-value="(v) => store.updateProviderS3(selectedProvider!.id, { pathStyle: v })"
+      <template v-if="selectedProvider.kind === 's3'">
+        <div class="imagebed-row">
+          <label class="imagebed-label">Scheme</label>
+          <select
+            :value="selectedProvider.s3.scheme"
+            @change="(e) => store.updateProviderS3(selectedProvider!.id, { scheme: inputValue(e) })"
+            class="imagebed-select imagebed-select-sm"
+          >
+            <option value="https">https</option>
+            <option value="http">http</option>
+          </select>
+          <span class="imagebed-hint">MinIO 本地常为 http</span>
+        </div>
+        <div class="imagebed-row">
+          <label class="imagebed-label">Endpoint</label>
+          <input
+            :value="selectedProvider.s3.endpoint"
+            @input="(e) => updateEndpoint(selectedProvider!.id, inputValue(e))"
+            class="imagebed-input"
+            :placeholder="selectedPreset?.endpoint || 's3.example.com'"
+          />
+          <span class="imagebed-hint">不含 http(s):// 前缀</span>
+        </div>
+        <div class="imagebed-row">
+          <label class="imagebed-label">Bucket</label>
+          <input
+            :value="selectedProvider.s3.bucket"
+            @input="(e) => store.updateProviderS3(selectedProvider!.id, { bucket: inputValue(e) })"
+            class="imagebed-input"
+          />
+          <span class="imagebed-hint">{{ bucketHint }}</span>
+        </div>
+        <div class="imagebed-row">
+          <label class="imagebed-label">Region</label>
+          <input
+            :value="selectedProvider.s3.region"
+            @input="(e) => updateRegion(selectedProvider!.id, inputValue(e))"
+            class="imagebed-input"
+            :placeholder="selectedPreset?.region || 'us-east-1'"
           />
           <span class="imagebed-hint">
-            {{ isAwsPreset ? 'AWS 新桶仅支持虚拟主机风格，须关闭' : 'MinIO/自建单域名必须开启；OSS/COS 等托管服务可关闭' }}
+            留空保存后自动补 {{ selectedPreset?.region || 'us-east-1' }}（SigV4
+            必填，空值会签名失败）
           </span>
         </div>
+        <div class="imagebed-row">
+          <label class="imagebed-label">Access Key ID</label>
+          <input
+            :value="selectedProvider.s3.accessKeyId"
+            @input="
+              (e) => store.updateProviderS3(selectedProvider!.id, { accessKeyId: inputValue(e) })
+            "
+            class="imagebed-input"
+          />
+        </div>
+        <div class="imagebed-row">
+          <label class="imagebed-label">Secret Access Key</label>
+          <input
+            type="password"
+            :value="secretValue(selectedProvider.id)"
+            @input="(e) => updateSecret(selectedProvider!.id, inputValue(e))"
+            @change="() => persistSecret(selectedProvider!.id)"
+            class="imagebed-input"
+            placeholder="加密保存到配置文件"
+          />
+          <span v-if="credentialHint" class="imagebed-hint" :class="credentialHintClass">
+            {{ credentialHint }}
+          </span>
+        </div>
+        <div v-if="isQiniuPreset" class="imagebed-row">
+          <label class="imagebed-label">下载域名</label>
+          <input
+            :value="selectedProvider.s3.publicDomain ?? ''"
+            @input="
+              (e) => store.updateProviderS3(selectedProvider!.id, { publicDomain: inputValue(e) })
+            "
+            class="imagebed-input"
+            placeholder="img.example.com"
+          />
+          <span class="imagebed-hint warn">
+            空间绑定的 CDN/源站域名（不要填 S3 Endpoint；测试域名仅 30 天有效）
+          </span>
+        </div>
+        <div class="imagebed-row">
+          <label class="imagebed-label">公网 URL 模板</label>
+          <input
+            :value="selectedProvider.s3.publicUrlTemplate"
+            @input="
+              (e) =>
+                store.updateProviderS3(selectedProvider!.id, { publicUrlTemplate: inputValue(e) })
+            "
+            class="imagebed-input"
+            :placeholder="selectedPreset?.publicUrlTemplate || 'https://{bucket}.{endpoint}/{key}'"
+          />
+          <span class="imagebed-hint" :class="{ warn: isQiniuPreset }">{{ publicUrlHint }}</span>
+        </div>
+        <div class="imagebed-row">
+          <label class="imagebed-label">Path Style</label>
+          <SettingsSwitch
+            label="Path Style"
+            :model-value="selectedProvider.s3.pathStyle"
+            @update:model-value="
+              (v) => store.updateProviderS3(selectedProvider!.id, { pathStyle: v })
+            "
+          />
+          <span class="imagebed-hint">
+            {{
+              isAwsPreset
+                ? 'AWS 新桶仅支持虚拟主机风格，须关闭'
+                : 'MinIO/自建单域名必须开启；OSS/COS 等托管服务可关闭'
+            }}
+          </span>
+        </div>
+      </template>
+
+      <!-- HTTP 配置 -->
+      <template v-else-if="selectedProvider.kind === 'http'">
+        <div
+          v-if="selectedProvider.presetId === 'picgo-server' && !global.allowLocalEndpoint"
+          class="imagebed-alert"
+          role="alert"
+        >
+          <strong>本地端点未放行：</strong>PicGo-Server 默认监听
+          127.0.0.1:36677，当前「允许本地端点」开关关闭，
+          上传会被安全策略拦截。请先在上方开启「允许本地端点」再测试上传。
+        </div>
+        <div class="imagebed-row">
+          <label class="imagebed-label">上传地址</label>
+          <input
+            :value="selectedProvider.http.uploadUrl"
+            @input="
+              (e) => store.updateProviderHttp(selectedProvider!.id, { uploadUrl: inputValue(e) })
+            "
+            class="imagebed-input"
+            :placeholder="selectedPreset?.http?.uploadUrl || 'https://your.site/api/upload'"
+          />
+          <span class="imagebed-hint">接口地址；多图床配置可拼 ?uploader=xxx&configName=yyy</span>
+        </div>
+        <div class="imagebed-row">
+          <label class="imagebed-label">文件字段名</label>
+          <input
+            :value="selectedProvider.http.fileField"
+            @input="
+              (e) => store.updateProviderHttp(selectedProvider!.id, { fileField: inputValue(e) })
+            "
+            class="imagebed-input imagebed-input-sm"
+            placeholder="file"
+          />
+          <span class="imagebed-hint">PicGo-Server 2.4.0+ 用 files；按服务商文档调整</span>
+        </div>
+        <div class="imagebed-row">
+          <label class="imagebed-label">提取路径</label>
+          <input
+            :value="selectedProvider.http.urlJsonPath"
+            @input="
+              (e) => store.updateProviderHttp(selectedProvider!.id, { urlJsonPath: inputValue(e) })
+            "
+            class="imagebed-input imagebed-input-sm"
+            placeholder="result/0"
+          />
+          <span class="imagebed-hint"
+            >响应 JSON 中 URL 的路径（result/0、data.url）；留空取正文首个链接</span
+          >
+        </div>
+        <div class="imagebed-row">
+          <label class="imagebed-label">Bearer Token</label>
+          <input
+            type="password"
+            :value="headerValue(selectedProvider.id, 'Authorization')"
+            @input="(e) => updateHeader(selectedProvider!.id, 'Authorization', inputValue(e))"
+            @change="() => persistSecret(selectedProvider!.id)"
+            class="imagebed-input"
+            placeholder="无需鉴权可留空"
+          />
+          <span v-if="credentialHint" class="imagebed-hint" :class="credentialHintClass">
+            {{ credentialHint }}
+          </span>
+        </div>
+        <div class="imagebed-row">
+          <label class="imagebed-label">请求体格式</label>
+          <select
+            :value="selectedProvider.http.bodyFormat"
+            @change="
+              (e) => store.updateProviderHttp(selectedProvider!.id, { bodyFormat: inputValue(e) })
+            "
+            class="imagebed-select imagebed-select-sm"
+          >
+            <option value="multipart">multipart（表单文件）</option>
+            <option value="raw">raw（直接字节）</option>
+          </select>
+          <span class="imagebed-hint">PicGo-Server 用 multipart</span>
+        </div>
+      </template>
 
       <!-- 测试上传 / 保存配置（同一行；保存后随表单一起收起） -->
       <div class="imagebed-row imagebed-action-row">
-        <button class="imagebed-btn imagebed-btn-primary" @click="handleTestUpload" :disabled="isTesting">
+        <button
+          class="imagebed-btn imagebed-btn-primary"
+          @click="handleTestUpload"
+          :disabled="isTesting"
+        >
           {{ isTesting ? '测试中...' : '测试上传' }}
         </button>
-        <button class="imagebed-btn imagebed-btn-primary" @click="handleSave" :disabled="store.isSaving">
+        <button
+          class="imagebed-btn imagebed-btn-primary"
+          @click="handleSave"
+          :disabled="store.isSaving"
+        >
           {{ store.isSaving ? '保存中...' : '保存配置' }}
         </button>
         <span
@@ -556,7 +763,11 @@ function updateGlobal(patch: Partial<typeof global.value>) {
         >
           {{ saveStatus.text }}
         </span>
-        <div v-if="testResult" class="imagebed-test-result" :class="{ ok: testResult.ok, err: !testResult.ok }">
+        <div
+          v-if="testResult"
+          class="imagebed-test-result"
+          :class="{ ok: testResult.ok, err: !testResult.ok }"
+        >
           {{ testResult.ok ? '✓ 成功：' + testResult.url : '✗ 失败：' + testResult.url }}
         </div>
       </div>
@@ -752,6 +963,10 @@ function updateGlobal(patch: Partial<typeof global.value>) {
 
 .imagebed-badge-off {
   background: var(--muted-color);
+}
+
+.imagebed-badge-http {
+  background: #0d9488;
 }
 
 .imagebed-provider-actions {

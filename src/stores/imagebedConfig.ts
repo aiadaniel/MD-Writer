@@ -56,11 +56,26 @@ function mergeSavedConfig(
       const previous = localById.get(provider.id);
       if (!previous) return provider;
 
-      const next = { ...provider, s3: { ...provider.s3 } };
+      const next = { ...provider, s3: { ...provider.s3 }, http: { ...provider.http } };
       const secret = previous.s3?.secretAccessKey || provider.s3?.secretAccessKey;
       if (secret) next.s3.secretAccessKey = secret;
       const token = previous.s3?.sessionToken || provider.s3?.sessionToken;
       if (token) next.s3.sessionToken = token;
+      // HTTP header 值：Rust 返回时已剥离，本地草稿为准（与 S3 凭据同策略）。
+      if (previous.kind === 'http') {
+        const draftedByName = new Map(
+          previous.http.headers.filter((h) => h.value).map((h) => [h.name, h.value]),
+        );
+        if (draftedByName.size > 0) {
+          next.http = {
+            ...next.http,
+            headers: next.http.headers.map((h) => {
+              const drafted = draftedByName.get(h.name);
+              return drafted !== undefined ? { ...h, value: drafted } : h;
+            }),
+          };
+        }
+      }
       return next;
     }),
   };
@@ -71,7 +86,7 @@ function mergeSavedConfig(
 export const useImagebedConfigStore = defineStore('imagebedConfig', {
   state: () => ({
     config: {
-      configVersion: 1,
+      configVersion: 2,
       global: { ...DEFAULT_IMAGEBED_GLOBAL_CONFIG },
       providers: [],
     } as ImageBedConfigFile,
@@ -112,10 +127,14 @@ export const useImagebedConfigStore = defineStore('imagebedConfig', {
       return this.config.global?.enabled !== false && this.enabledProviders.length > 0;
     },
 
-    providerById: (state) => (id: string): ImageBedProviderConfig | undefined =>
-      state.config.providers.find((provider) => provider.id === id),
-    presetById: (state) => (presetId: string): ImageBedPreset | undefined =>
-      state.presets.find((preset) => preset.presetId === presetId),
+    providerById:
+      (state) =>
+      (id: string): ImageBedProviderConfig | undefined =>
+        state.config.providers.find((provider) => provider.id === id),
+    presetById:
+      (state) =>
+      (presetId: string): ImageBedPreset | undefined =>
+        state.presets.find((preset) => preset.presetId === presetId),
 
     /** 某 Provider 最近一次凭据写入状态。 */
     credentialStatusOf:
@@ -127,10 +146,7 @@ export const useImagebedConfigStore = defineStore('imagebedConfig', {
   actions: {
     async load() {
       try {
-        const [config, presets] = await Promise.all([
-          readImagebedConfig(),
-          imagebedListPresets(),
-        ]);
+        const [config, presets] = await Promise.all([readImagebedConfig(), imagebedListPresets()]);
         this.config = {
           ...config,
           global: { ...DEFAULT_IMAGEBED_GLOBAL_CONFIG, ...config.global },
@@ -186,6 +202,15 @@ export const useImagebedConfigStore = defineStore('imagebedConfig', {
         if (token) {
           await this.persistCredential(provider.id, 'sessionToken', token);
         }
+        // HTTP header 值走 imagebedSaveCredential（key = header 名），
+        // 与 S3 凭据同一加密通道。
+        if (provider.kind === 'http') {
+          for (const header of provider.http.headers) {
+            if (header.value.trim()) {
+              await this.persistCredential(provider.id, `header:${header.name}`, header.value);
+            }
+          }
+        }
       }
     },
 
@@ -214,10 +239,43 @@ export const useImagebedConfigStore = defineStore('imagebedConfig', {
       }
     },
 
-    /** 由预设创建新 Provider。 */
+    /** 由预设创建新 Provider（S3 或 HTTP 预设）。 */
     addProviderFromPreset(presetId: string, id: string) {
       const preset = this.presets.find((p) => p.presetId === presetId);
       if (!preset) {
+        return;
+      }
+      if (preset.http) {
+        this.config.providers.push({
+          id,
+          presetId,
+          name: preset.http.displayName,
+          kind: 'http',
+          enabled: false,
+          s3: {
+            presetId: '',
+            scheme: '',
+            endpoint: '',
+            bucket: '',
+            region: '',
+            accessKeyId: '',
+            secretAccessKey: '',
+            pathStyle: false,
+            signingService: '',
+            payloadHashMode: '',
+            publicUrlTemplate: '',
+            publicDomain: '',
+          },
+          http: {
+            uploadUrl: preset.http.uploadUrl,
+            method: 'POST',
+            fileField: preset.http.fileField,
+            bodyFormat: 'multipart',
+            urlJsonPath: preset.http.urlJsonPath,
+            headers: [],
+            extraFields: [],
+          },
+        });
         return;
       }
       this.config.providers.push({
@@ -240,6 +298,15 @@ export const useImagebedConfigStore = defineStore('imagebedConfig', {
           publicUrlTemplate: preset.publicUrlTemplate,
           publicDomain: '',
         },
+        http: {
+          uploadUrl: '',
+          method: 'POST',
+          fileField: 'file',
+          bodyFormat: 'multipart',
+          urlJsonPath: '',
+          headers: [],
+          extraFields: [],
+        },
       });
     },
 
@@ -254,6 +321,13 @@ export const useImagebedConfigStore = defineStore('imagebedConfig', {
       const provider = this.config.providers.find((p) => p.id === id);
       if (provider) {
         provider.s3 = { ...provider.s3, ...patch };
+      }
+    },
+
+    updateProviderHttp(id: string, patch: Partial<ImageBedProviderConfig['http']>) {
+      const provider = this.config.providers.find((p) => p.id === id);
+      if (provider) {
+        provider.http = { ...provider.http, ...patch };
       }
     },
 

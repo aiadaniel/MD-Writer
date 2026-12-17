@@ -23,9 +23,7 @@ vi.mock('../../../../services/tauri/imagebed', () => ({
 }));
 
 vi.mock('../../../../utils/image-processing', async (importOriginal) => {
-  const actual = await importOriginal<
-    typeof import('../../../../utils/image-processing')
-  >();
+  const actual = await importOriginal<typeof import('../../../../utils/image-processing')>();
   return {
     ...actual,
     validateImage: mocks.validateImage,
@@ -41,13 +39,7 @@ import { insertImages } from '../editor-image-upload';
 import { useImagebedConfigStore } from '../../../../stores/imagebedConfig';
 import { useFileStore } from '../../../../stores/file';
 
-const ALLOWED_MIMES = [
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-  'image/gif',
-  'image/svg+xml',
-];
+const ALLOWED_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml'];
 
 /** 捕获 image-paste-warning 事件的回调列表。 */
 function captureWarnings(): string[] {
@@ -64,15 +56,17 @@ function makeImageFile(name: string, type = 'image/png', size = 1024): File {
 }
 
 /** 初始化图床 store：总开关、Provider 列表与全局参数。 */
-function setupImagebed(options: {
-  enabled?: boolean;
-  providerIds?: string[];
-  keyPrefix?: string;
-} = {}): void {
+function setupImagebed(
+  options: {
+    enabled?: boolean;
+    providerIds?: string[];
+    keyPrefix?: string;
+  } = {},
+): void {
   const store = useImagebedConfigStore();
   const providerIds = options.providerIds ?? ['minio-1'];
   store.config = {
-    configVersion: 1,
+    configVersion: 2,
     global: {
       enabled: options.enabled ?? true,
       keyPrefix: options.keyPrefix ?? 'md-writer',
@@ -103,6 +97,15 @@ function setupImagebed(options: {
         signingService: 's3',
         payloadHashMode: 'sha256',
         publicUrlTemplate: '{scheme}://{endpoint}/{bucket}/{key}',
+      },
+      http: {
+        uploadUrl: '',
+        method: 'POST',
+        fileField: 'file',
+        bodyFormat: 'multipart',
+        urlJsonPath: '',
+        headers: [],
+        extraFields: [],
       },
     })),
   };
@@ -195,9 +198,7 @@ describe('insertImages 统一调度器', () => {
 
     await insertImages([makeImageFile('架构图.png')], {} as never, null);
 
-    expect(mocks.imagebedUpload.mock.calls[0]?.[0].objectKey).toBe(
-      'md-writer/项目计划/架构图.png',
-    );
+    expect(mocks.imagebedUpload.mock.calls[0]?.[0].objectKey).toBe('md-writer/项目计划/架构图.png');
   });
 
   it('自定义 keyPrefix 生效', async () => {
@@ -274,11 +275,7 @@ describe('insertImages 统一调度器', () => {
   it('多图逐张上传：部分失败汇总为一条警告，成功张正常插入', async () => {
     setupImagebed();
     setDocumentPath('/docs/项目计划.md');
-    const files = [
-      makeImageFile('a.png'),
-      makeImageFile('b.png'),
-      makeImageFile('c.png'),
-    ];
+    const files = [makeImageFile('a.png'), makeImageFile('b.png'), makeImageFile('c.png')];
     mocks.imagebedUpload
       .mockResolvedValueOnce({ url: 'https://cdn.example.com/a', key: 'k-a' } as never)
       .mockRejectedValueOnce(new Error('network down'))

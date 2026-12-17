@@ -6,8 +6,8 @@ import { invokeCommand, type TauriAppError } from './client';
  * 结构化错误统一由 client.ts 的 invokeCommand 映射（TauriAppError）。
  */
 
-/** 图床 Provider 类型（HTTP 图床已移除，仅 S3）。 */
-export type ImageBedProviderKind = 's3';
+/** 图床 Provider 类型（HTTP 图床恢复：自定义上传接口 / PicGo-Server）。 */
+export type ImageBedProviderKind = 's3' | 'http';
 
 /** 图床全局配置。 */
 export interface ImageBedGlobalConfig {
@@ -48,6 +48,37 @@ export interface ImageBedS3Provider {
   acl?: string;
 }
 
+/** HTTP 图床的单个请求头（值加密存储，读取时为内存态明文）。 */
+export interface ImageBedHttpHeader {
+  name: string;
+  value: string;
+}
+
+/** HTTP 图床的附加表单字段（非文件）。 */
+export interface ImageBedHttpExtraField {
+  name: string;
+  value: string;
+}
+
+/** HTTP 图床 Provider 配置（自定义上传接口 / PicGo-Server）。 */
+export interface ImageBedHttpProvider {
+  /** 上传接口地址（绝对 URL，http/https）。 */
+  uploadUrl: string;
+  /** HTTP 方法，默认 POST。 */
+  method: string;
+  /** multipart 表单中文件字段的字段名，默认 `file`；PicGo-Server 2.4.0+ 用 `files`。 */
+  fileField: string;
+  /** 请求体格式：`multipart`（表单文件）或 `raw`（直接以字节为请求体）。 */
+  bodyFormat: string;
+  /** 响应中 URL 的提取路径（JSON Pointer 风格，支持数组索引，如 `result/0`、`data.url`）；
+   *  留空表示直接取响应正文第一个 http(s) URL。 */
+  urlJsonPath: string;
+  /** 附加请求头（值加密存储）。PicGo-Server 可在此填 `Authorization`（如需鉴权）。 */
+  headers: ImageBedHttpHeader[];
+  /** 附加表单字段（非文件）。 */
+  extraFields: ImageBedHttpExtraField[];
+}
+
 /** 单个图床 Provider 配置。 */
 export interface ImageBedProviderConfig {
   id: string;
@@ -56,6 +87,8 @@ export interface ImageBedProviderConfig {
   kind: ImageBedProviderKind;
   enabled: boolean;
   s3: ImageBedS3Provider;
+  /** HTTP 图床配置（kind=http 时生效）。 */
+  http: ImageBedHttpProvider;
 }
 
 /** ~/.md-writer/imagebed-config.json 顶层结构。 */
@@ -76,6 +109,18 @@ export interface ImageBedPreset {
   signingService: string;
   payloadHashMode: string;
   publicUrlTemplate: string;
+  note: string;
+  /** HTTP 图床预设（仅 HTTP 类预设携带；S3 预设为 undefined）。 */
+  http?: ImageBedHttpPreset;
+}
+
+/** HTTP 图床预设（PicGo-Server / 通用自定义）。 */
+export interface ImageBedHttpPreset {
+  presetId: string;
+  displayName: string;
+  uploadUrl: string;
+  fileField: string;
+  urlJsonPath: string;
   note: string;
 }
 
@@ -155,8 +200,12 @@ export async function writeImagebedConfig(config: ImageBedConfigFile): Promise<I
 }
 
 /** 删除 Provider 实例及其加密凭据。 */
-export async function imagebedDeleteProvider(providerId: string): Promise<ImageBedDeleteProviderResult> {
-  return invokeCommand<ImageBedDeleteProviderResult>(TAURI_COMMANDS.imagebedDeleteProvider, { providerId });
+export async function imagebedDeleteProvider(
+  providerId: string,
+): Promise<ImageBedDeleteProviderResult> {
+  return invokeCommand<ImageBedDeleteProviderResult>(TAURI_COMMANDS.imagebedDeleteProvider, {
+    providerId,
+  });
 }
 
 /** 测试上传。 */
@@ -178,10 +227,7 @@ export async function imagebedSaveCredential(
 }
 
 /** 查询某 Provider 是否已保存该凭据（配置文件加密字段）。 */
-export async function imagebedCredentialPresent(
-  providerId: string,
-  key: string,
-): Promise<boolean> {
+export async function imagebedCredentialPresent(providerId: string, key: string): Promise<boolean> {
   return invokeCommand<boolean>(TAURI_COMMANDS.imagebedCredentialPresent, { providerId, key });
 }
 
@@ -199,7 +245,10 @@ export async function imagebedUpload(request: UploadImageRequest): Promise<Uploa
 }
 
 /** 删除图片（远端 + 本地记录）。 */
-export async function imagebedDelete(providerId: string, key: string): Promise<ImageBedDeleteResult> {
+export async function imagebedDelete(
+  providerId: string,
+  key: string,
+): Promise<ImageBedDeleteResult> {
   return invokeCommand<ImageBedDeleteResult>(TAURI_COMMANDS.imagebedDelete, { providerId, key });
 }
 

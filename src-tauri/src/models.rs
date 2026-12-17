@@ -635,13 +635,15 @@ pub struct AiUsageFile {
 
 /// 图床 Provider 类型。
 ///
-/// 历史版本曾支持 HTTP 图床（外部上传接口），现已移除；读取旧配置时由
-/// `strip_http_providers` 过滤掉带 `"kind": "http"` 的 Provider。
+/// HTTP 图床（自定义上传接口 / PicGo-Server 等）在 `d2467c9` 中移除后，
+/// 现作为「PicGo 风格自定义上传接口」恢复：multipart POST + 可配置响应
+/// 提取。旧配置读取时由迁移逻辑保留（补默认字段、凭据转加密格式）。
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ImageBedProviderKind {
     #[default]
     S3,
+    Http,
 }
 
 /// 图床全局配置（`imagebed-config.json` 的 global 段）。
@@ -760,6 +762,60 @@ pub struct ImageBedS3Provider {
     pub acl: Option<String>,
 }
 
+/// HTTP 图床 Provider 配置（自定义上传接口 / PicGo-Server）。
+///
+/// 凭据形态是请求头（如 `Authorization: Bearer xxx`）：全部 header 值
+/// 一律按敏感字段加密存储（`enc:v1:` 前缀），读取时解密为明文。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ImageBedHttpProvider {
+    /// 上传接口地址（绝对 URL，http/https）。
+    pub upload_url: String,
+    /// HTTP 方法，默认 POST。
+    pub method: String,
+    /// multipart 表单中文件字段的字段名，默认 `file`；PicGo-Server 2.4.0+ 用 `files`。
+    pub file_field: String,
+    /// 请求体格式：`multipart`（表单文件）或 `raw`（直接以字节为请求体）。
+    pub body_format: String,
+    /// 响应中 URL 的提取路径（JSON Pointer 风格，支持数组索引，如 `result/0`、`data.url`）；
+    /// 留空表示直接取响应正文第一个 http(s) URL。
+    pub url_json_path: String,
+    /// 附加请求头（值加密存储）。PicGo-Server 可在此填 `Authorization`（如需鉴权）。
+    pub headers: Vec<ImageBedHttpHeader>,
+    /// 附加表单字段（非文件），与文件字段一起提交。
+    pub extra_fields: Vec<ImageBedHttpExtraField>,
+}
+
+/// HTTP 图床的单个请求头。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ImageBedHttpHeader {
+    pub name: String,
+    /// 加密存储的敏感值。
+    pub value: String,
+}
+
+/// HTTP 图床的附加表单字段。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ImageBedHttpExtraField {
+    pub name: String,
+    pub value: String,
+}
+
+/// HTTP 图床预设（PicGo-Server / 通用自定义）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageBedHttpPreset {
+    pub preset_id: String,
+    pub display_name: String,
+    pub upload_url: String,
+    pub file_field: String,
+    pub url_json_path: String,
+    /// 预设备注（设置 UI 展示用）。
+    pub note: String,
+}
+
 /// 单个图床 Provider 配置。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -770,6 +826,8 @@ pub struct ImageBedProviderConfig {
     pub kind: ImageBedProviderKind,
     pub enabled: bool,
     pub s3: ImageBedS3Provider,
+    /// HTTP 图床配置（kind=http 时生效；kind=s3 时为默认空值）。
+    pub http: ImageBedHttpProvider,
 }
 
 /// `~/.md-writer/imagebed-config.json` 顶层结构。
@@ -784,7 +842,8 @@ pub struct ImageBedConfigFile {
 impl Default for ImageBedConfigFile {
     fn default() -> Self {
         Self {
-            config_version: 1,
+            // 2：恢复 HTTP 图床 ProviderKind（字段级迁移，旧配置读取时补默认值）。
+            config_version: 2,
             global: ImageBedGlobalConfig::default(),
             providers: Vec::new(),
         }
@@ -806,6 +865,9 @@ pub struct ImageBedPreset {
     pub public_url_template: String,
     /// 预设备注（设置 UI 展示用）。
     pub note: String,
+    /// HTTP 图床预设（仅 HTTP 类预设携带；S3 预设为 None，序列化时跳过）。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub http: Option<ImageBedHttpPreset>,
 }
 
 /// 上传请求。
