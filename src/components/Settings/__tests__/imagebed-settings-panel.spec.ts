@@ -328,4 +328,26 @@ describe('图床设置面板：密钥链路', () => {
     await nextTick();
     expect(store.config.providers).toHaveLength(0);
   });
+
+  it('「设为默认」立即落盘，defaultProviderId 写进配置文件', async () => {
+    const { el, store } = mountPanel();
+    await nextTick();
+
+    const findSetDefaultBtn = () =>
+      Array.from(el.querySelectorAll('button')).find((btn) =>
+        btn.textContent?.trim() === '设为默认',
+      ) as HTMLButtonElement | undefined;
+
+    const btn = findSetDefaultBtn();
+    expect(btn).toBeTruthy();
+    btn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+
+    // 内存状态更新，且立即触发持久化（不能只停在内存，否则重启丢失）
+    expect(store.config.global.defaultProviderId).toBe('minio-1');
+    expect(mocks.writeImagebedConfig).toHaveBeenCalledTimes(1);
+    const persisted = mocks.writeImagebedConfig.mock.calls[0]?.[0] as ImageBedConfigFile;
+    expect(persisted.global.defaultProviderId).toBe('minio-1');
+  });
 });

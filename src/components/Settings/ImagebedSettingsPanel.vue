@@ -128,6 +128,31 @@ function deleteProvider(id: string) {
   store.removeProvider(id);
 }
 
+/** 列表快捷操作（设为默认 / 启停 / 删除）的落盘：这些操作只改内存，
+ *  不调用就会在退出程序后丢失。统一在这里 save 并给出可见反馈。 */
+async function saveListAction(okText: string) {
+  try {
+    await store.save();
+    showSaveStatus(`✓ ${okText}`, true, 2000);
+  } catch (error) {
+    console.error('[Imagebed] 列表快捷操作保存失败:', error);
+    const detail = store.lastError ? `：${store.lastError}` : '';
+    showSaveStatus(`✗ 保存失败${detail}`, false, 6000);
+  }
+}
+
+/** 设为默认后立即落盘，否则只在本次会话有效。 */
+async function setDefaultProvider(id: string) {
+  store.setDefaultProvider(id);
+  await saveListAction('已设为默认');
+}
+
+/** 启用/停用后立即落盘。 */
+async function toggleProviderEnabled(id: string, enabled: boolean) {
+  store.updateProvider(id, { enabled: !enabled });
+  await saveListAction(enabled ? '已停用' : '已启用');
+}
+
 /** 删除前确认：删除会同时清掉该 Provider 的加密凭据，不可恢复。 */
 async function handleDeleteProvider(id: string) {
   const provider = store.providerById(id);
@@ -488,14 +513,14 @@ function updateGlobal(patch: Partial<typeof global.value>) {
         <div class="imagebed-provider-actions" @click.stop>
           <button
             class="imagebed-btn imagebed-btn-sm"
-            @click="store.updateProvider(provider.id, { enabled: !provider.enabled })"
+            @click="toggleProviderEnabled(provider.id, provider.enabled)"
           >
             {{ provider.enabled ? '禁用' : '启用' }}
           </button>
           <button
             v-if="!store.isDefaultProvider(provider.id)"
             class="imagebed-btn imagebed-btn-sm"
-            @click="store.setDefaultProvider(provider.id)"
+            @click="setDefaultProvider(provider.id)"
           >
             设为默认
           </button>
