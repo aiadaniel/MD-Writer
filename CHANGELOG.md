@@ -4,10 +4,10 @@
 
 ## [v2.5.1]
 
-> 图床能力补齐：恢复 AWS S3，新增七牛云 Kodo 与 HTTP 上传（PicGo-Server / 自定义接口），内置预设增至 9 个；修复图床设置重启丢失与默认图床未自动指定的问题；统一命令图标与悬浮菜单图标。
+> 图床能力完善：新增 AWS S3，七牛云 Kodo 与、HTTP 上传以及PicGo-Server / 自定义接口），内置预设增至 9 个；修复图床设置重启丢失与默认图床未自动指定的问题；统一命令图标与悬浮菜单图标。
 
 ### 新增
-- **图床预设扩充**：内置预设增至 9 个——在原有阿里云 OSS、腾讯云 COS、华为 OBS、MinIO、通用 S3 之上，恢复 AWS S3，新增七牛云 Kodo 与 HTTP 上传（PicGo-Server / 自定义接口）。
+- **图床预设扩充**：内置预设增至 9 个——在原有阿里云 OSS、腾讯云 COS、华为 OBS、MinIO、通用 S3 之上，新增 AWS S3、七牛云 Kodo 与 HTTP 上传（PicGo-Server / 自定义接口）。
   - AWS S3：标准端点 `s3.{region}.amazonaws.com`，虚拟主机风格；Region 与 Endpoint 在标准端点下双向同步；建桶 409 桶名全局冲突、上传失败的实际地域均给出可操作提示；面板提示新桶默认私有及所需桶策略。
   - 七牛云 Kodo：S3 兼容上传配合自定义下载域名（`{domain}` 占位符），模板异常自动重建；私有桶不支持的场景给出警示，保存时校验下载域名。
   - HTTP 上传：multipart / raw 双格式、JSON Pointer 提取响应 URL、`success:false` 显式报错、响应脱敏；Bearer Token 等 header 值走加密存储；复用 SSRF 校验与「允许本地端点」开关；PicGo-Server 预设默认指向 `127.0.0.1:36677`，无删除 API 时仅清理本地记录。
