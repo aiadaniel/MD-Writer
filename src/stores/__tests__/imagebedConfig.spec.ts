@@ -235,3 +235,61 @@ describe('imagebedConfig store: 凭据保存链路', () => {
     expect(store.config.providers[0]?.http.headers[0]?.value).toBe('Bearer picgo-token');
   });
 });
+
+describe('imagebedConfig store: 单 Provider 自动设为默认', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    mocks.readImagebedConfig.mockReset();
+    mocks.writeImagebedConfig.mockReset();
+    mocks.imagebedListPresets.mockReset();
+    mocks.readImagebedConfig.mockResolvedValue(emptyConfig());
+    mocks.imagebedListPresets.mockResolvedValue(PRESETS);
+  });
+
+  async function freshStore() {
+    const { useImagebedConfigStore } = await import('../imagebedConfig');
+    const store = useImagebedConfigStore();
+    await store.load();
+    return store;
+  }
+
+  it('只有一个 Provider 且未设默认时，自动设为默认并返回 true', async () => {
+    const store = await freshStore();
+    store.addProviderFromPreset('minio', 'minio-1');
+
+    expect(store.autoDefaultIfSingle()).toBe(true);
+    expect(store.config.global.defaultProviderId).toBe('minio-1');
+  });
+
+  it('已是默认时不重复变更，返回 false', async () => {
+    const store = await freshStore();
+    store.addProviderFromPreset('minio', 'minio-1');
+    store.setDefaultProvider('minio-1');
+
+    expect(store.autoDefaultIfSingle()).toBe(false);
+    expect(store.config.global.defaultProviderId).toBe('minio-1');
+  });
+
+  it('多个 Provider 或 0 个 Provider 时不干预', async () => {
+    const store = await freshStore();
+    expect(store.autoDefaultIfSingle()).toBe(false); // 0 个
+
+    store.addProviderFromPreset('minio', 'minio-1');
+    store.addProviderFromPreset('picgo-server', 'picgo-1');
+    expect(store.autoDefaultIfSingle()).toBe(false); // 2 个
+    expect(store.config.global.defaultProviderId).toBeUndefined();
+  });
+
+  it('删除到只剩一个且原默认被清空时，自动补设为剩余那个', async () => {
+    const store = await freshStore();
+    store.addProviderFromPreset('minio', 'minio-1');
+    store.addProviderFromPreset('picgo-server', 'picgo-1');
+    store.setDefaultProvider('minio-1');
+
+    store.removeProvider('minio-1'); // 删掉原默认，removeProvider 会清空 defaultProviderId
+    expect(store.config.global.defaultProviderId).toBeUndefined();
+
+    expect(store.autoDefaultIfSingle()).toBe(true);
+    expect(store.config.global.defaultProviderId).toBe('picgo-1');
+  });
+});

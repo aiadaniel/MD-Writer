@@ -109,15 +109,18 @@ function selectProvider(id: string) {
   void store.refreshCredentialStatus(id, queryKey);
 }
 
-function addProvider() {
+async function addProvider() {
   const presetId = addFormPresetId.value;
   if (!presetId) return;
   newProviderCounter.value += 1;
   const id = `${presetId}-${Date.now()}-${newProviderCounter.value}`;
   store.addProviderFromPreset(presetId, id);
+  // 第一个 Provider 自动成为默认；新增本身也需要落盘，否则重启丢失。
+  const autoDefaulted = store.autoDefaultIfSingle();
   selectProvider(id);
   showAddForm.value = false;
   addFormPresetId.value = '';
+  await saveListAction(autoDefaulted ? '已添加并设为默认' : '已添加 Provider');
 }
 
 function deleteProvider(id: string) {
@@ -168,6 +171,9 @@ async function handleDeleteProvider(id: string) {
   );
   if (!confirmed) return;
   deleteProvider(id);
+  // 删到只剩一个时补设为默认（若被删的正是原默认，removeProvider 已清空）。
+  const autoDefaulted = store.autoDefaultIfSingle();
+  await saveListAction(autoDefaulted ? '已删除并自动设为默认' : '已删除 Provider');
 }
 
 /** 输入框里的密钥草稿：S3 是单值（secretAccessKey），

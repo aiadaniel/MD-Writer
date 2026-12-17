@@ -346,6 +346,26 @@ export const useImagebedConfigStore = defineStore('imagebedConfig', {
       };
     },
 
+    /** 只剩一个 Provider 时自动把它设为默认，返回是否发生了变更。
+     *  用于新增 / 删除 / 加载配置后维持「单图床即默认」的直觉；
+     *  只改内存，调用方负责 save 落盘。数量不为 1（0 个或多个）时不干预。 */
+    autoDefaultIfSingle(): boolean {
+      const providers = this.config.providers;
+      if (providers.length !== 1) {
+        return false;
+      }
+      const only = providers[0];
+      if (!only || !only.id) {
+        return false;
+      }
+      const current = this.config.global?.defaultProviderId?.trim();
+      if (current === only.id) {
+        return false;
+      }
+      this.config.global = { ...this.config.global, defaultProviderId: only.id };
+      return true;
+    },
+
     updateGlobal(patch: Partial<ImageBedConfigFile['global']>) {
       this.config.global = { ...this.config.global, ...patch };
     },
