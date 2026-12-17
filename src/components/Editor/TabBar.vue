@@ -321,7 +321,8 @@ onUnmounted(() => {
 .tab.is-active {
   color: var(--text-color);
   background-color: var(--bg-color);
-  box-shadow: inset 0 2px 0 var(--primary-color);
+  /* 当前标签的高亮线画在底部（紧贴分隔线），不再放顶部 */
+  box-shadow: inset 0 -2px 0 var(--primary-color);
 }
 
 .tab.is-dragover {
