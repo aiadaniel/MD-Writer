@@ -33,6 +33,8 @@ const SourceEditorView = defineAsyncComponent(() => import('./components/Editor/
 import TabBar from './components/Editor/TabBar.vue';
 import GotoLineDialog from './components/Editor/GotoLineDialog.vue';
 import LinkDialog from './components/Editor/LinkDialog.vue';
+import HeadingRefPicker from './components/Editor/HeadingRefPicker.vue';
+import type { HeadingRefPath } from './utils/heading-ref';
 import PanelResizer from './components/Layout/PanelResizer.vue';
 import StatusBar from './components/Layout/StatusBar.vue';
 import TitleBar from './components/Layout/TitleBar.vue';
@@ -863,7 +865,11 @@ function handleImageManagerKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && isImageManagerOpen.value) {
     isImageManagerOpen.value = false;
   }
+  if (event.key === 'Escape' && isHeadingRefPickerOpen.value) {
+    closeHeadingRefPicker();
+  }
 }
+
 
 // ── 历史版本面板 ──────────────────────────────────────────────
 const isHistoryPanelOpen = ref(false);
@@ -939,6 +945,43 @@ function confirmLink(url: string) {
 function removeLink() {
   isLinkDialogOpen.value = false;
   activeEditorRef.value?.removeLink?.();
+}
+
+// ── 当前文档标题引用（目录选择器）─────────────────────────────
+const isHeadingRefPickerOpen = ref(false);
+const headingRefPickerPos = ref({ top: 0, left: 0 });
+/** 修复模式：点击死链时记住原 target，选择后替换该引用节点。 */
+const headingRefRepairTarget = ref<string | null>(null);
+
+function openHeadingRefPicker(anchor?: { top: number; left: number }, repairTarget?: string) {
+  if (isSourceMode.value) return;
+  const left = Math.max(8, Math.min(anchor?.left ?? 120, window.innerWidth - 308));
+  const top = Math.max(8, Math.min(anchor?.top ?? 120, window.innerHeight - 430));
+  headingRefPickerPos.value = { top, left };
+  headingRefRepairTarget.value = repairTarget ?? null;
+  isHeadingRefPickerOpen.value = true;
+}
+
+function closeHeadingRefPicker() {
+  isHeadingRefPickerOpen.value = false;
+  headingRefRepairTarget.value = null;
+}
+
+function confirmHeadingRef(path: HeadingRefPath) {
+  const target = path.target;
+  const alias = path.text;
+  const repair = headingRefRepairTarget.value;
+  closeHeadingRefPicker();
+  if (repair) {
+    activeEditorRef.value?.repairHeadingRef?.(repair, target, alias);
+  } else {
+    activeEditorRef.value?.insertHeadingRef?.(target, alias);
+  }
+}
+
+/** 编辑器上报的死链修复：弹出选择器，选择后替换原引用。 */
+function handleHeadingRefMissing(target: string) {
+  openHeadingRefPicker(undefined, target);
 }
 
 // 源码模式的 textarea 输入都是用户编辑：先写回内容，再补脏状态。
@@ -1048,6 +1091,7 @@ const { executeCommand } = useCommandDispatcher({
   openShortcuts: openShortcutsModal,
   openGotoLine,
   openLinkDialog,
+  openHeadingRefPicker: () => openHeadingRefPicker(),
   openWorkspaceSearch,
   insertPlainText,
   copySelection,
@@ -1299,6 +1343,8 @@ onUnmounted(() => {
               @update="(payload) => handleTabEditorUpdate(tab.id, payload)"
               @ai-command="handleEditorAiCommand"
               @wikilink-open="handleWikilinkOpen"
+              @heading-ref-missing="handleHeadingRefMissing"
+              @heading-ref-request="openHeadingRefPicker"
             />
 
             <SourceEditorView
@@ -1468,6 +1514,15 @@ onUnmounted(() => {
       @close="closeLinkDialog"
       @confirm="confirmLink"
       @remove="removeLink"
+    />
+
+    <HeadingRefPicker
+      :visible="isHeadingRefPickerOpen"
+      :items="outlineItems"
+      :position="headingRefPickerPos"
+      :repairing="headingRefRepairTarget !== null"
+      @close="closeHeadingRefPicker"
+      @select="confirmHeadingRef"
     />
 
     <SettingsModal />

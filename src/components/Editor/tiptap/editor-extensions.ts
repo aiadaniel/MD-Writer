@@ -50,6 +50,7 @@ import { SourceLineNumbers } from './extensions/source-line-numbers';
 import { LineFocus } from './extensions/line-focus';
 import { AutoPair } from './extensions/auto-pair';
 import { HeadingFold } from './extensions/heading-fold';
+import { HeadingReference } from './extensions/heading-reference';
 
 type SlashCommandSuggestionProps = SuggestionProps<SlashCommandItem, SlashCommandItem>;
 
@@ -219,6 +220,7 @@ export function createEditorExtensions(options: EditorExtensionOptions) {
       getInitialKeys: options.initialFoldedKeys ?? (() => []),
       onChange: options.onFoldedKeysChange,
     }),
+    HeadingReference,
   ];
 
   // AI ghost text 代码补全（步骤 18）：仅在显式启用时注入。

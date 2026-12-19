@@ -1346,6 +1346,11 @@ html.dark .mk-deco-highlight {
   background-color: rgba(99, 102, 241, 0.15);
 }
 
+/* 标题引用：用虚线下划线区别于文件 wikilink */
+.tiptap-editor .mk-heading-ref {
+  border-bottom: 1px dashed var(--primary-color);
+}
+
 .tiptap-editor .mk-wikilink::before {
   content: '[[';
   color: var(--muted-color);

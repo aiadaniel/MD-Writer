@@ -390,6 +390,7 @@ src/services/tauri/
 src/components/Editor/
   ├─ TabBar.vue     tab bar (dirty dot / middle-click close / drag sort / overflow)
   ├─ MarkdownEditor.vue
+  ├─ HeadingRefPicker.vue  当前文档标题引用目录（分层缩进 / 搜索 / 键盘导航 / 死链修复）
   ├─ Sidebar.vue + focused sidebar panels/dialogs/menus
   ├─ CommandPalette.vue + focused list/input views
   ├─ ImagePreviewView.vue / SourceEditorView.vue

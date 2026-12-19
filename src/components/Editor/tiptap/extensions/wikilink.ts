@@ -50,12 +50,13 @@ export const Wikilink = Node.create({
     const alias = node.attrs.alias as string;
     const display = alias || target;
 
+    const isHeadingRef = target.startsWith('#');
     return [
       'span',
       mergeAttributes(HTMLAttributes, {
         'data-wikilink': target,
-        class: 'mk-wikilink',
-        title: target,
+        class: isHeadingRef ? 'mk-wikilink mk-heading-ref' : 'mk-wikilink',
+        title: isHeadingRef ? `${target}（Ctrl/⌘+点击修改）` : target,
       }),
       display,
     ];

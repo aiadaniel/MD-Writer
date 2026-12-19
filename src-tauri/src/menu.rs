@@ -354,6 +354,7 @@ const FORMAT_MENU_ITEMS: &[(&str, &str)] = &[
     ("editor.highlight", "高亮"),
     ("editor.code", "行内代码"),
     ("editor.link", "链接"),
+    ("editor.headingRef", "标题引用"),
     ("separator", ""),
     ("editor.heading1", "一级标题"),
     ("editor.heading2", "二级标题"),

@@ -174,6 +174,8 @@ export interface ExportWikilink {
   target: string;
   alias: string;
   marks: ExportMark[];
+  /** 当前文档标题引用解析到的标题 id；有值时导出为可点击锚点。 */
+  headingId?: string;
 }
 
 export interface ExportFootnoteRef {

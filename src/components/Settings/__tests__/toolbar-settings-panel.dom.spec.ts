@@ -106,7 +106,7 @@ describe('ToolbarSettingsPanel 交互', () => {
   it('剪切 / 复制 / 粘贴默认就在工具栏，移出后仍可从命令库加回', async () => {
     const { el, store } = await mountPanel();
     // 默认布局 = 文件 4 + 编辑 9 + 格式 11
-    expect(el.querySelectorAll('.ts-button-chip').length).toBe(24);
+    expect(el.querySelectorAll('.ts-button-chip').length).toBe(25);
     const labels = Array.from(el.querySelectorAll('.ts-chip-label')).map((n) => n.textContent);
     for (const title of ['剪切', '复制', '粘贴']) {
       expect(labels).toContain(title);

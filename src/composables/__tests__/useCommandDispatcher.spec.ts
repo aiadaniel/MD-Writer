@@ -50,6 +50,7 @@ function createDispatcher() {
   const openShortcuts = vi.fn();
   const openGotoLine = vi.fn();
   const openLinkDialog = vi.fn();
+  const openHeadingRefPicker = vi.fn();
   const openWorkspaceSearch = vi.fn();
   const openImageManager = vi.fn();
   const toggleBacklinks = vi.fn();
@@ -97,6 +98,7 @@ function createDispatcher() {
     openShortcuts,
     openGotoLine,
     openLinkDialog,
+    openHeadingRefPicker,
     openWorkspaceSearch,
     openImageManager,
     toggleBacklinks,
@@ -146,6 +148,7 @@ function createDispatcher() {
       openShortcuts,
       openGotoLine,
       openLinkDialog,
+      openHeadingRefPicker,
       openWorkspaceSearch,
       insertPlainText,
       copySelection,
@@ -232,6 +235,19 @@ describe('useCommandDispatcher', () => {
     expect(spies.openLinkDialog).toHaveBeenCalledTimes(1);
   });
 
+  it('opens the heading reference picker in editor mode and refuses it in source mode', async () => {
+    const { dispatcher, spies, state } = createDispatcher();
+    state.activeViewMode.value = 'editor';
+    state.isSourceMode.value = false;
+
+    await expect(dispatcher.executeCommand('editor.headingRef', 'menu')).resolves.toBe(true);
+    expect(spies.openHeadingRefPicker).toHaveBeenCalledTimes(1);
+
+    state.isSourceMode.value = true;
+    await expect(dispatcher.executeCommand('editor.headingRef', 'menu')).resolves.toBe(false);
+    expect(spies.openHeadingRefPicker).toHaveBeenCalledTimes(1);
+  });
+
   it('handles every registered app command', async () => {
     const { dispatcher, spies, state } = createDispatcher();
     state.activeViewMode.value = 'editor';
@@ -292,6 +308,7 @@ describe('useCommandDispatcher', () => {
       openShortcuts: vi.fn(),
       openGotoLine: vi.fn(),
       openLinkDialog: vi.fn(),
+      openHeadingRefPicker: vi.fn(),
       openWorkspaceSearch: vi.fn(),
       openImageManager: vi.fn(),
       toggleBacklinks: vi.fn(),
@@ -349,6 +366,7 @@ describe('useCommandDispatcher', () => {
       openShortcuts: vi.fn(),
       openGotoLine: vi.fn(),
       openLinkDialog: vi.fn(),
+      openHeadingRefPicker: vi.fn(),
       openWorkspaceSearch: vi.fn(),
       openImageManager: vi.fn(),
       toggleBacklinks: vi.fn(),

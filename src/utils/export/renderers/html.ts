@@ -297,7 +297,11 @@ function renderInline(inline: ExportInline, target: 'html' | 'wechat'): string {
       return wrapMarks(content, inline.marks, renderMark);
     case 'wikilink': {
       const label = inline.alias || inline.target;
-      content = `<span class="ml-export-wikilink" role="link" data-wikilink="${escapeAttribute(inline.target)}" title="${escapeAttribute(inline.target)}">${escapeHtml(label)}</span>`;
+      if (inline.headingId) {
+        content = `<a class="ml-export-wikilink" href="#${escapeAttribute(inline.headingId)}" title="${escapeAttribute(inline.target)}">${escapeHtml(label)}</a>`;
+      } else {
+        content = `<span class="ml-export-wikilink" role="link" data-wikilink="${escapeAttribute(inline.target)}" title="${escapeAttribute(inline.target)}">${escapeHtml(label)}</span>`;
+      }
       return wrapMarks(content, inline.marks, renderMark);
     }
     case 'footnoteRef':

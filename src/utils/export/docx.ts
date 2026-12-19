@@ -329,7 +329,9 @@ class DocxBuilder {
       if (!text) continue;
       const run = `<w:r>${this.runProps(inline.marks)}<w:t xml:space="preserve">${esc(sanitize(text))}</w:t></w:r>`;
       const link = inline.marks.find((mark) => mark.kind === 'link');
-      if (link && link.kind === 'link') {
+      if (inline.kind === 'wikilink' && inline.headingId) {
+        result += `<w:hyperlink w:anchor="${esc(inline.headingId)}">${run}</w:hyperlink>`;
+      } else if (link && link.kind === 'link') {
         const rid = this.addHyperlink(link.href);
         result += `<w:hyperlink r:id="${rid}">${run}</w:hyperlink>`;
       } else {

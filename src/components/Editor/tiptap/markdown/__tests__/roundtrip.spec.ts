@@ -244,6 +244,11 @@ describe('Round-trip: parse → serialize', () => {
         .toBe(normalize('See [[./notes/a.md|a]] and [[../up.md]].\n'));
     });
 
+    it('heading reference wikilink', () => {
+      expect(roundTrip('See [[#第一章›1.1 概述|1.1 概述]] and [[#第二章]].\n'))
+        .toBe(normalize('See [[#第一章›1.1 概述|1.1 概述]] and [[#第二章]].\n'));
+    });
+
     it('superscript', () => {
       expect(roundTrip('^sup^\n')).toBe(normalize('^sup^\n'));
     });

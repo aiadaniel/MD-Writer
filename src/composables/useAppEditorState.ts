@@ -34,6 +34,10 @@ export type AppEditorExpose = {
   applyLink?: (href: string) => boolean;
   /** 移除选区内的链接（保留文字）。 */
   removeLink?: () => boolean;
+  /** 在当前光标 / 选区处插入一个当前文档标题引用。 */
+  insertHeadingRef?: (target: string, alias: string) => boolean;
+  /** 修复一个已失效的标题引用（替换为新 target / alias）。 */
+  repairHeadingRef?: (oldTarget: string, target: string, alias: string) => boolean;
   /** 在当前光标处插入图片节点（窗口级拖入图片用）。 */
   insertImage?: (src: string, alt: string) => boolean;
   getEditorView: () => EditorView | null;

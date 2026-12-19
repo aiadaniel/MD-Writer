@@ -147,7 +147,7 @@ const DEFAULT_SETTINGS: Settings = {
   configVersion: 6,
 };
 
-const CURRENT_CONFIG_VERSION = 18;
+const CURRENT_CONFIG_VERSION = 19;
 let saveTimeout: ReturnType<typeof setTimeout> | null = null;
 let stopSettingsWatcher: WatchStopHandle | null = null;
 let stopFocusModeWatcher: WatchStopHandle | null = null;
@@ -182,6 +182,9 @@ let stopFocusModeWatcher: WatchStopHandle | null = null;
  * 归一化时 DEFAULT_SETTINGS 已补齐缺失字段，迁移函数无需额外处理。
  *
  * 配置迁移（v18）：新增右栏标签选择（大纲 / 反向链接），默认大纲。
+ *
+ * 配置迁移（v19）：新增「标题引用」按钮，按命令 id 去重插入到已有布局；
+ * 空布局（回退默认布局）保持为空。
  */
 function migrateSettings(stored: Partial<Settings>): Partial<Settings> {
   const version = stored.configVersion ?? 0;
@@ -228,6 +231,11 @@ function migrateSettings(stored: Partial<Settings>): Partial<Settings> {
     // v18 新增右栏标签选择；缺省值由 DEFAULT_SETTINGS 合并，这里显式写入便于查迁移历史。
     next.rightPanelTab = stored.rightPanelTab ?? 'outline';
   }
+  if (version < 19) {
+    next.toolbarLayout = addHeadingRefButtonV19(
+      next.toolbarLayout ?? stored.toolbarLayout ?? [],
+    );
+  }
   return next;
 }
 
@@ -267,6 +275,29 @@ function dropToolbarMenuGroupsV16(layout: ToolbarLayout): ToolbarLayout {
   if (layout.length === 0) return layout;
   const legacyIds = new Set<string>([FORMAT_MENU_GROUP.id, TABLE_MENU_GROUP.id]);
   return layout.filter((group) => !(group.kind === 'menu' && legacyIds.has(group.id)));
+}
+
+/**
+ * v19 迁移：把「标题引用」按钮插入已有布局的「格式」分组。
+ * 已有该按钮时不重复插入；空布局保持为空（回退内置默认布局）。
+ */
+function addHeadingRefButtonV19(layout: ToolbarLayout): ToolbarLayout {
+  if (layout.length === 0) return layout;
+  const COMMAND_ID = 'editor.headingRef';
+  if (layout.some((group) => group.buttons.some((btn) => btn.commandId === COMMAND_ID))) {
+    return layout;
+  }
+  const target = layout.find((group) =>
+    group.buttons.some((btn) => btn.commandId === 'editor.blockquote'),
+  );
+  if (!target) return layout;
+  return layout.map((group) => {
+    if (group.id !== target.id) return group;
+    const index = group.buttons.findIndex((btn) => btn.commandId === 'editor.blockquote');
+    const buttons = [...group.buttons];
+    buttons.splice(index + 1, 0, { commandId: COMMAND_ID });
+    return { ...group, buttons };
+  });
 }
 
 export function normalizeSettings(storedSettings?: Partial<Settings> | null): Settings {

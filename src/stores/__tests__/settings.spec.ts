@@ -106,7 +106,7 @@ describe('normalizeSettings', () => {
     expect(normalized.toolbarLayout).toEqual([]);
     // v14 新增的图标大小档位：默认「大图标」(25.5px)
     expect(normalized.toolbarIconSize).toBe('large');
-    expect(normalized.configVersion).toBe(18);
+    expect(normalized.configVersion).toBe(19);
   });
 
   it('v17 迁移：旧配置补悬浮菜单显隐开关，缺省显示', () => {
@@ -151,7 +151,7 @@ describe('normalizeSettings', () => {
       id: 'custom-42',
       appearance: 'dark',
     });
-    expect(normalized.configVersion).toBe(18);
+    expect(normalized.configVersion).toBe(19);
   });
 
   it('把旧版聚焦模式的 Mod-Shift-f 让位给全文搜索', () => {
@@ -181,7 +181,7 @@ describe('normalizeSettings', () => {
     const migrated = normalizeSettings({ configVersion: 12 });
     expect(migrated.toolbarVisible).toBe(true);
     expect(migrated.toolbarLayout).toEqual([]);
-    expect(migrated.configVersion).toBe(18);
+    expect(migrated.configVersion).toBe(19);
   });
 
   it('v14 迁移：旧配置补默认大图标，显式选过小图标的保留', () => {
@@ -255,11 +255,46 @@ describe('normalizeSettings', () => {
     });
 
     expect(migrated.toolbarLayout.map((g) => g.id)).toEqual(['default-file', 'user-menu']);
-    expect(migrated.configVersion).toBe(18);
+    expect(migrated.configVersion).toBe(19);
   });
 
   it('v15 迁移：一直用默认布局（空布局）的用户保持空，回退到新默认', () => {
     const migrated = normalizeSettings({ configVersion: 14, toolbarLayout: [] });
     expect(migrated.toolbarLayout).toEqual([]);
+  });
+
+  it('v19 迁移：把标题引用按钮插入已有格式分组，已有时不重复', () => {
+    const migrated = normalizeSettings({
+      configVersion: 18,
+      toolbarLayout: [
+        {
+          id: 'default-format-inline',
+          name: '格式',
+          buttons: [
+            { commandId: 'editor.blockquote' },
+            { commandId: 'editor.heading1' },
+          ],
+        },
+      ],
+    });
+    expect(migrated.toolbarLayout[0].buttons.map((b) => b.commandId)).toEqual([
+      'editor.blockquote',
+      'editor.headingRef',
+      'editor.heading1',
+    ]);
+
+    const already = normalizeSettings({
+      configVersion: 18,
+      toolbarLayout: [
+        {
+          id: 'default-format-inline',
+          name: '格式',
+          buttons: [{ commandId: 'editor.headingRef' }],
+        },
+      ],
+    });
+    expect(already.toolbarLayout[0].buttons.map((b) => b.commandId)).toEqual([
+      'editor.headingRef',
+    ]);
   });
 });

@@ -109,6 +109,53 @@ describe('handleEditorLinkClick · wikilink', () => {
   });
 });
 
+describe('handleEditorLinkClick · heading reference', () => {
+  function clickHeadingRef(target: string, init: { metaKey?: boolean; ctrlKey?: boolean } = {}) {
+    const doc = document.implementation.createHTMLDocument('t');
+    const span = doc.createElement('span');
+    span.setAttribute('data-wikilink', target);
+    doc.body.appendChild(span);
+    const jumped: string[] = [];
+    const opened: string[] = [];
+    const handled = handleEditorLinkClick(
+      {
+        target: span,
+        metaKey: init.metaKey ?? false,
+        ctrlKey: init.ctrlKey ?? false,
+      } as unknown as MouseEvent,
+      (path) => {
+        opened.push(path);
+      },
+      undefined,
+      (refTarget) => {
+        jumped.push(refTarget);
+      },
+    );
+    return { handled, jumped, opened };
+  }
+
+  it('routes a plain click to the heading jump callback', () => {
+    const { handled, jumped, opened } = clickHeadingRef('#第一章›概述');
+    expect(handled).toBe(true);
+    expect(jumped).toEqual(['#第一章›概述']);
+    expect(opened).toEqual([]);
+  });
+
+  it('leaves modifier clicks to the wikilink source editor', () => {
+    const { handled, jumped, opened } = clickHeadingRef('#第一章', { metaKey: true });
+    expect(handled).toBe(false);
+    expect(jumped).toEqual([]);
+    expect(opened).toEqual([]);
+  });
+
+  it('still resolves file wikilinks normally', () => {
+    const { handled, jumped, opened } = clickHeadingRef('./notes/a.md');
+    expect(handled).toBe(true);
+    expect(jumped).toEqual([]);
+    expect(opened).toEqual(['./notes/a.md']);
+  });
+});
+
 describe('handleEditorLinkClick', () => {
   afterEach(() => {
     vi.mocked(openUrl).mockClear();

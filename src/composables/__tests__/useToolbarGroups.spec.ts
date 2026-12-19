@@ -52,6 +52,7 @@ describe('useToolbarGroups', () => {
         'editor.code',
         'editor.codeBlock',
         'editor.blockquote',
+        'editor.headingRef',
         'editor.heading1',
         'editor.heading2',
         'editor.heading3',
@@ -197,11 +198,11 @@ describe('useToolbarGroups', () => {
   });
 
   describe('resetLayout', () => {
-    it('恢复默认布局（文件 4 + 编辑 9 + 格式 11，共 24 个按钮）', () => {
+    it('恢复默认布局（文件 4 + 编辑 9 + 格式 12，共 25 个按钮）', () => {
       const layout = resetLayout();
       expect(layout.length).toBe(3);
       expect(layout[0].name).toBe('文件');
-      expect(layout.reduce((n, g) => n + g.buttons.length, 0)).toBe(24);
+      expect(layout.reduce((n, g) => n + g.buttons.length, 0)).toBe(25);
       expect(layout.filter((g) => g.kind === 'menu')).toEqual([]);
     });
 

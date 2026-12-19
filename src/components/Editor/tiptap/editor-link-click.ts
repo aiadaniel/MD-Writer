@@ -13,6 +13,7 @@
 import { openUrl } from '../../../services/tauri/opener';
 import { wikilinkResolver } from '../../../services/wikilink-resolver';
 import { openDocument } from '../../../services/tauri/document';
+import { isHeadingRefTarget } from '../../../utils/heading-ref';
 
 /** 只有能交给系统浏览器的协议才外开；`#锚点`、相对路径、javascript: 一律不处理。 */
 export function isExternalHref(href: string): boolean {
@@ -62,6 +63,7 @@ export function handleEditorLinkClick(
   event: MouseEvent,
   onWikilinkOpen?: (resolvedPath: string) => void | Promise<void>,
   baseDir?: string,
+  onHeadingRefJump?: (target: string) => void | Promise<void>,
 ): boolean {
   // 1. 标准链接：⌘/Ctrl+单击才打开
   const href = findLinkHref(event.target);
@@ -80,6 +82,12 @@ export function handleEditorLinkClick(
   if (target) {
     // 有修饰键时交给 wikilink 插件的 handleClick 处理编辑
     if (event.metaKey || event.ctrlKey) return false;
+
+    // 当前文档标题引用（#...）：交给编辑器跳转到本文件标题；未找到时由回调修复。
+    if (isHeadingRefTarget(target) && onHeadingRefJump) {
+      void Promise.resolve(onHeadingRefJump(target));
+      return true;
+    }
 
     const resolved = wikilinkResolver.resolve(target, baseDir);
     if (resolved) {

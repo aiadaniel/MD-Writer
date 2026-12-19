@@ -49,6 +49,8 @@ export interface CommandDispatcherOptions {
   openGotoLine: () => void;
   /** 打开「插入 / 编辑链接」输入框；源码模式下由实现方直接忽略。 */
   openLinkDialog: () => void;
+  /** 打开当前文档目录选择器，插入标题引用。 */
+  openHeadingRefPicker: () => void;
   /** 把一段纯文本按 Markdown 结构插入当前视图（编辑 / 阅读 / 源码）。
    *  菜单与命令面板无法同步读取剪贴板，由这里异步读取后调用。 */
   insertPlainText: (text: string) => boolean | Promise<boolean>;
@@ -234,6 +236,13 @@ export function useCommandDispatcher(options: CommandDispatcherOptions) {
           return false;
         }
         options.openLinkDialog();
+        return true;
+      case 'editor.headingRef':
+        // 标题引用需要先弹出目录选择，和链接一样走 App 层两步交互。
+        if (activeViewMode.value !== 'editor' || isSourceMode.value) {
+          return false;
+        }
+        options.openHeadingRefPicker();
         return true;
       case 'workspace.search':
         options.openWorkspaceSearch();

@@ -11,6 +11,17 @@ export interface SlashCommandItem {
   command: (props: { editor: Editor; range: Range }) => void;
 }
 
+/**
+ * 标题引用菜单项的宿主回调：删除 `/` 查询文本后弹出目录选择器。
+ * 按编辑器实例注册（多标签时每个标签各有自己的编辑器），避免单例互相覆盖。
+ */
+type HeadingRefRequestHandler = (props: { editor: Editor; range: Range }) => void;
+const headingRefRequests = new WeakMap<Editor, HeadingRefRequestHandler>();
+
+export function setHeadingRefRequest(editor: Editor, handler: HeadingRefRequestHandler): void {
+  headingRefRequests.set(editor, handler);
+}
+
 type SlashCommandSuggestionOptions = Omit<
   SuggestionOptions<SlashCommandItem, SlashCommandItem>,
   'editor'
@@ -123,6 +134,16 @@ export const slashCommandItems: SlashCommandItem[] = [
       editor.chain().focus().deleteRange(range)
         .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
         .run();
+    },
+  },
+  // 引用
+  {
+    title: '标题引用',
+    description: '引用当前文档中的标题（弹出目录选择）',
+    icon: 'svg:heading-ref',
+    category: '引用',
+    command: ({ editor, range }) => {
+      headingRefRequests.get(editor)?.({ editor, range });
     },
   },
   // 高级块

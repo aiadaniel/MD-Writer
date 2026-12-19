@@ -137,6 +137,8 @@ import { useEditorAppearance } from './tiptap/useEditorAppearance';
 import { useEditorSearch } from './tiptap/useEditorSearch';
 import { applySpellcheck, resolveSpellcheckAttribute } from './tiptap/editor-spellcheck';
 import { handleEditorLinkClick } from './tiptap/editor-link-click';
+import { buildHeadingRefPaths, findHeadingRefPath } from '../../utils/heading-ref';
+import { setHeadingRefRequest } from './tiptap/extensions/slash-commands';
 import {
   handleHistoryShortcut,
   replaceDocumentAndResetHistory,
@@ -184,6 +186,10 @@ const emit = defineEmits<{
   (e: 'ai-command', commandId: string): void;
   /** ⌘/Ctrl+单击 wikilink，通知 App 层打开文件（App 负责 dirty 检查）。 */
   (e: 'wikilink-open', path: string): void;
+  /** 单击标题引用未找到目标（标题被删/改名），由 App 弹出选择器修复。 */
+  (e: 'heading-ref-missing', target: string): void;
+  /** `/标题引用` 菜单项触发：请 App 弹出目录选择器。 */
+  (e: 'heading-ref-request', anchor: { top: number; left: number }): void;
 }>();
 
 const tabsStore = useTabsStore();
@@ -461,6 +467,16 @@ function createEditor(content: string) {
   });
 
   editor.value = e;
+
+  // `/标题引用` 的宿主回调按实例注册：删除 `/查询` 文本后请 App 弹出目录选择器。
+  setHeadingRefRequest(e, ({ editor: ed, range }) => {
+    const coords = ed.view.coordsAtPos(range.from);
+    const anchor = coords
+      ? { top: coords.bottom + 4, left: coords.left }
+      : { top: 120, left: 120 };
+    ed.chain().focus().deleteRange(range).run();
+    emit('heading-ref-request', anchor);
+  });
 
   // 同步基线：setContent + appendTransaction 完成后，序列化结果作为 store 基准
   // 避免 parser/serializer round-trip 差异导致误判 dirty
@@ -838,7 +854,27 @@ function onWikilinkOpen(resolvedPath: string) {
 function onEditorClick(event: MouseEvent) {
   // 传入当前文档目录，让相对路径 wikilink（./notes/a.md）能解析成绝对路径
   const docPath = findTab()?.path ?? null;
-  handleEditorLinkClick(event, onWikilinkOpen, docPath ? dirname(docPath) : undefined);
+  handleEditorLinkClick(
+    event,
+    onWikilinkOpen,
+    docPath ? dirname(docPath) : undefined,
+    onHeadingRefJump,
+  );
+}
+
+/** 单击标题引用：解析到本文档的标题位置则跳转；找不到则上报 App 修复。 */
+function onHeadingRefJump(target: string) {
+  const ed = editor.value;
+  if (!ed) return;
+  const paths = buildHeadingRefPaths(
+    extractEditorOutline(ed).map((item) => ({ pos: item.pos, level: item.level, text: item.text })),
+  );
+  const path = findHeadingRefPath(target, paths);
+  if (path) {
+    scrollToPosition(path.pos);
+  } else {
+    emit('heading-ref-missing', target);
+  }
 }
 
 // ── 生命周期 ──────────────────────────────────────────────────
@@ -1261,6 +1297,44 @@ defineExpose({
       .setLink({ href: url })
       .run();
     lastNonEmptySelection = null;
+
+    const nextContent = serializeMarkdown(ed.state.doc);
+    tabsStore.markUserEdit(props.tabId);
+    tabsStore.updateContent(props.tabId, nextContent);
+    lastSyncedContent = nextContent;
+    return true;
+  },
+  /** 在当前光标 / 选区处插入一个标题引用 wikilink 节点。 */
+  insertHeadingRef: (target: string, alias: string): boolean => {
+    const ed = editor.value;
+    if (!ed || !target || !alias) return false;
+    const range = resolveSelectionRange(ed);
+    const from = range ? range.from : ed.state.selection.from;
+    const to = range ? range.to : from;
+    const node = ed.schema.nodes.wikilink.create({ target, alias });
+    ed.chain().focus().insertContentAt({ from, to }, node).run();
+    lastNonEmptySelection = null;
+
+    const nextContent = serializeMarkdown(ed.state.doc);
+    tabsStore.markUserEdit(props.tabId);
+    tabsStore.updateContent(props.tabId, nextContent);
+    lastSyncedContent = nextContent;
+    return true;
+  },
+  /** 把某个已存在的标题引用修复为新的 target / alias。 */
+  repairHeadingRef: (oldTarget: string, target: string, alias: string): boolean => {
+    const ed = editor.value;
+    if (!ed || !oldTarget || !target || !alias) return false;
+    let found = false;
+    const tr = ed.state.tr;
+    ed.state.doc.descendants((node, pos) => {
+      if (found || node.type.name !== 'wikilink') return;
+      if (node.attrs.target !== oldTarget) return;
+      tr.setNodeMarkup(pos, undefined, { ...node.attrs, target, alias });
+      found = true;
+    });
+    if (!found) return false;
+    ed.view.dispatch(tr);
 
     const nextContent = serializeMarkdown(ed.state.doc);
     tabsStore.markUserEdit(props.tabId);

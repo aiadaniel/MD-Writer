@@ -321,6 +321,15 @@ export const COMMANDS: CommandDefinition[] = [
     palette: true,
   },
   {
+    id: 'editor.headingRef',
+    title: '标题引用',
+    description: '插入对当前文档某个标题的引用，点击可跳转',
+    icon: 'svg:heading-ref',
+    scope: 'app',
+    group: 'format',
+    palette: true,
+  },
+  {
     id: 'editor.heading1',
     title: '一级标题',
     description: '切换为一级标题',

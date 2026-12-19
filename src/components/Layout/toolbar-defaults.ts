@@ -50,6 +50,7 @@ export const DEFAULT_TOOLBAR_LAYOUT: ToolbarLayout = [
       { commandId: 'editor.code' },
       { commandId: 'editor.codeBlock' },
       { commandId: 'editor.blockquote' },
+      { commandId: 'editor.headingRef' },
       { commandId: 'editor.heading1' },
       { commandId: 'editor.heading2' },
       { commandId: 'editor.heading3' },

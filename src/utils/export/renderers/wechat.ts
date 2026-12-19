@@ -144,7 +144,12 @@ function renderInline(
       return wrapMarks(content, inline.marks, (inner, mark) => renderMark(inner, mark, theme));
     case 'wikilink': {
       const label = inline.alias || inline.target;
-      content = `<span data-wikilink="${escapeAttribute(inline.target)}" style="color:${theme.accentStrong};border-bottom:1px dashed ${theme.accent};">${escapeHtml(label)}</span>`;
+      const style = `color:${theme.accentStrong};border-bottom:1px dashed ${theme.accent};`;
+      if (inline.headingId) {
+        content = `<a href="#${escapeAttribute(inline.headingId)}" style="${style}">${escapeHtml(label)}</a>`;
+      } else {
+        content = `<span data-wikilink="${escapeAttribute(inline.target)}" style="${style}">${escapeHtml(label)}</span>`;
+      }
       return wrapMarks(content, inline.marks, (inner, mark) => renderMark(inner, mark, theme));
     }
     case 'footnoteRef':

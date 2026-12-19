@@ -155,6 +155,39 @@ describe('buildExportTree', () => {
   });
 });
 
+describe('heading reference export', () => {
+  it('renders heading references as clickable anchors in HTML and WeChat', async () => {
+    const schema = createMarkdownCompatSchema();
+    const doc = schema.nodes.doc.create(null, [
+      schema.nodes.heading.create({ level: 1 }, [schema.text('第一章')]),
+      schema.nodes.heading.create({ level: 2 }, [schema.text('概述')]),
+      schema.nodes.paragraph.create(null, [
+        schema.nodes.wikilink.create({ target: '#第一章›概述', alias: '概述' }),
+      ]),
+    ]);
+
+    const html = await renderEditorDocToHtmlDocument(doc);
+    expect(html).toContain('id="概述"');
+    expect(html).toContain('href="#概述"');
+
+    const wechat = renderEditorDocToWechatFragment(doc);
+    expect(wechat.html).toContain('href="#概述"');
+  });
+
+  it('leaves file wikilinks as spans', async () => {
+    const schema = createMarkdownCompatSchema();
+    const doc = schema.nodes.doc.create(null, [
+      schema.nodes.heading.create({ level: 1 }, [schema.text('第一章')]),
+      schema.nodes.paragraph.create(null, [
+        schema.nodes.wikilink.create({ target: '第一章', alias: '文件链接' }),
+      ]),
+    ]);
+
+    const html = await renderEditorDocToHtmlDocument(doc);
+    expect(html).toContain('data-wikilink="第一章"');
+  });
+});
+
 describe('renderEditorDocToHtmlDocument', () => {
   it('renders full html document from editor semantics', async () => {
     const doc = createSemanticDoc();

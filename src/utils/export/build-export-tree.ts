@@ -1,5 +1,6 @@
 import type { Mark, Node as PMNode } from '@tiptap/pm/model';
 import { uniqueHeadingId } from '../heading-id';
+import { buildHeadingRefPaths, findHeadingRefPath } from '../heading-ref';
 import { emojiFor } from '../emoji-shortcodes';
 import type {
   ExportBlock,
@@ -25,6 +26,7 @@ export function buildExportTree(doc: PMNode): ExportDocument {
   for (const block of blocks) {
     if (block.kind === 'tocBlock') block.items = tocItems;
   }
+  resolveHeadingRefs(blocks);
 
   return {
     kind: 'document',
@@ -59,6 +61,58 @@ function collectTocItems(blocks: ExportBlock[]): ExportTocItem[] {
 
   visit(blocks);
   return items;
+}
+
+/**
+ * 把标题引用 wikilink 解析到导出标题 id，供 HTML / PDF / DOCX 渲染成锚点。
+ * 标题路径与 id 都来自同一棵导出树，顺序与 `collectTocItems` 一致。
+ */
+function resolveHeadingRefs(blocks: ExportBlock[]): void {
+  const headings: { pos: number; level: number; text: string; id: string }[] = [];
+  const refs: Extract<ExportInline, { kind: 'wikilink' }>[] = [];
+
+  const visit = (list: ExportBlock[]) => {
+    for (const block of list) {
+      if (block.kind === 'heading') {
+        headings.push({
+          pos: headings.length,
+          level: block.level,
+          text: inlinePlainText(block.inlines),
+          id: block.id,
+        });
+      }
+      if ('inlines' in block) {
+        collectRefs(block.inlines, refs);
+      }
+      if ('blocks' in block) visit(block.blocks);
+      if ('items' in block && block.kind !== 'tocBlock') {
+        for (const item of block.items) {
+          if ('blocks' in item) visit(item.blocks);
+        }
+      }
+      if (block.kind === 'table') {
+        for (const row of block.rows) {
+          for (const cell of row.cells) visit(cell.blocks);
+        }
+      }
+    }
+  };
+  visit(blocks);
+
+  const paths = buildHeadingRefPaths(headings);
+  for (const ref of refs) {
+    const path = findHeadingRefPath(ref.target, paths);
+    if (path) {
+      const heading = headings.find((item) => item.pos === path.pos);
+      if (heading) ref.headingId = heading.id;
+    }
+  }
+}
+
+function collectRefs(inlines: ExportInline[], refs: Extract<ExportInline, { kind: 'wikilink' }>[]): void {
+  for (const inline of inlines) {
+    if (inline.kind === 'wikilink') refs.push(inline);
+  }
 }
 
 function inlinePlainText(inlines: ExportInline[]): string {
