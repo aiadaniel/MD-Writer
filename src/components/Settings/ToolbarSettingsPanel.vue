@@ -231,18 +231,18 @@ function closeAddMenu() {
 <template>
   <div class="toolbar-settings">
     <label class="ts-visibility-toggle">
-      <input type="checkbox" v-model="settingsStore.settings.toolbarVisible" />
+      <input v-model="settingsStore.settings.toolbarVisible" type="checkbox" />
       <span>显示顶部工具栏</span>
     </label>
 
     <div class="ts-icon-size-row">
       <span class="ts-row-label">图标大小</span>
       <label class="ts-radio">
-        <input type="radio" value="small" v-model="settingsStore.settings.toolbarIconSize" />
+        <input v-model="settingsStore.settings.toolbarIconSize" type="radio" value="small" />
         <span>小图标</span>
       </label>
       <label class="ts-radio">
-        <input type="radio" value="large" v-model="settingsStore.settings.toolbarIconSize" />
+        <input v-model="settingsStore.settings.toolbarIconSize" type="radio" value="large" />
         <span>大图标（1.5 倍）</span>
       </label>
       <span class="ts-row-hint">工具栏只显示图标，悬停可查看功能与快捷键</span>

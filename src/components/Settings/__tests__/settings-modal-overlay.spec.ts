@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
-import { createApp, h, nextTick } from 'vue';
+import { createApp, defineComponent, h, nextTick } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 
 vi.mock('../../../services/tauri/dialog', () => ({
@@ -21,15 +21,26 @@ function lastOverlay(): HTMLElement {
   return overlays[overlays.length - 1] as HTMLElement;
 }
 
+/** 三个用例共用的挂载组件：具名定义避免触发 one-component-per-file 规则。 */
+const TestHost = defineComponent({
+  name: 'SettingsModalTestHost',
+  render: () => h(SettingsModal),
+});
+
+function mountModal() {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const el = document.createElement('div');
+  document.body.appendChild(el);
+  const app = createApp(TestHost);
+  app.use(pinia);
+  app.mount(el);
+  return { el, app };
+}
+
 describe('SettingsModal 点击行为', () => {
   it('点遮罩空白处不关闭，点侧栏/内容区不关闭', async () => {
-    const pinia = createPinia();
-    setActivePinia(pinia);
-    const el = document.createElement('div');
-    document.body.appendChild(el);
-    const app = createApp({ render: () => h(SettingsModal) });
-    app.use(pinia);
-    app.mount(el);
+    const { el, app } = mountModal();
     await nextTick();
 
     const store = useSettingsStore();
@@ -55,13 +66,7 @@ describe('SettingsModal 点击行为', () => {
   });
 
   it('点弹窗头部空白区域不关闭，点 × 按钮与 Esc 关闭', async () => {
-    const pinia = createPinia();
-    setActivePinia(pinia);
-    const el = document.createElement('div');
-    document.body.appendChild(el);
-    const app = createApp({ render: () => h(SettingsModal) });
-    app.use(pinia);
-    app.mount(el);
+    const { el, app } = mountModal();
     await nextTick();
 
     const store = useSettingsStore();
@@ -89,13 +94,7 @@ describe('SettingsModal 点击行为', () => {
   });
 
   it('Esc 关闭弹窗', async () => {
-    const pinia = createPinia();
-    setActivePinia(pinia);
-    const el = document.createElement('div');
-    document.body.appendChild(el);
-    const app = createApp({ render: () => h(SettingsModal) });
-    app.use(pinia);
-    app.mount(el);
+    const { el, app } = mountModal();
     await nextTick();
 
     const store = useSettingsStore();

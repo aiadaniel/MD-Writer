@@ -181,22 +181,22 @@ function onDropdownClickStop(event: MouseEvent) {
       <template v-for="group in visibleGroups" :key="group.id">
         <ToolbarMenuButton
           v-if="group.kind === 'menu'"
+          :ref="(el) => setGroupRef(group.id, el)"
           :group="group"
           :is-source-mode="isSourceMode"
           :is-in-table="isInTable"
           :icon-size="iconSize"
           :open="openMenuId === group.id"
-          :ref="(el) => setGroupRef(group.id, el)"
           @execute="(id) => emit('execute', id)"
           @toggle="toggleMenu(group.id)"
           @close="closeMenu"
         />
         <ToolbarGroup
           v-else
+          :ref="(el) => setGroupRef(group.id, el)"
           :group="group"
           :is-source-mode="isSourceMode"
           :icon-size="iconSize"
-          :ref="(el) => setGroupRef(group.id, el)"
           @execute="(id) => emit('execute', id)"
           @move-button="onMoveButton"
         />

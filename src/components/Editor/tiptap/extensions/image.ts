@@ -10,6 +10,12 @@
 import Image from '@tiptap/extension-image';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { useFileStore } from '../../../../stores/file';
+import {
+  fetchImageForDisplay,
+  resolveDocumentImagePath,
+  authorizeImageAsset,
+} from '../../../../services/tauri/document';
+import { toAssetUrl } from '../../../../services/tauri/asset';
 
 export interface ImageMarkdownAttrs {
   src: string;
@@ -179,7 +185,6 @@ function getRemoteImageFetcher(): RemoteImageFetcher {
   remoteImageFetcher ??= async (src: string) => {
     // 先匿名抓取（公开桶直接成功）；私有桶 403 时回退到带图床凭据的
     // 签名抓取（imagebed_fetch_image），仍失败抛错由调用方降级。
-    const { fetchImageForDisplay } = await import('../../../../services/tauri/document');
     return fetchImageForDisplay(src);
   };
   return remoteImageFetcher;
@@ -263,9 +268,6 @@ let localImageResolver: LocalImageResolver | null = null;
 
 function getLocalImageResolver(): LocalImageResolver {
   localImageResolver ??= async (src: string, docPath: string) => {
-    const { resolveDocumentImagePath, authorizeImageAsset }
-      = await import('../../../../services/tauri/document');
-    const { toAssetUrl } = await import('../../../../services/tauri/asset');
     const { absolutePath } = await resolveDocumentImagePath(docPath, src);
     const authorized = await authorizeImageAsset(absolutePath);
     return toAssetUrl(authorized.path);

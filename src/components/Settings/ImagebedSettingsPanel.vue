@@ -388,9 +388,9 @@ function updateGlobal(patch: Partial<typeof global.value>) {
         <label class="imagebed-label">对象键前缀</label>
         <input
           :value="global.keyPrefix"
-          @input="(e) => updateGlobal({ keyPrefix: inputValue(e) })"
           class="imagebed-input"
           placeholder="md-writer"
+          @input="(e) => updateGlobal({ keyPrefix: inputValue(e) })"
         />
         <span class="imagebed-hint">桶内区分应用/用途，留空用默认值</span>
       </div>
@@ -399,11 +399,11 @@ function updateGlobal(patch: Partial<typeof global.value>) {
         <label class="imagebed-label">单文件上限 (MB)</label>
         <input
           :value="global.maxSizeMb"
-          @input="(e) => updateGlobal({ maxSizeMb: Number(inputValue(e)) })"
           class="imagebed-input imagebed-input-sm"
           type="number"
           min="1"
           max="100"
+          @input="(e) => updateGlobal({ maxSizeMb: Number(inputValue(e)) })"
         />
       </div>
 
@@ -411,11 +411,11 @@ function updateGlobal(patch: Partial<typeof global.value>) {
         <label class="imagebed-label">最大边长 (px)</label>
         <input
           :value="global.maxDimension"
-          @input="(e) => updateGlobal({ maxDimension: Number(inputValue(e)) })"
           class="imagebed-input imagebed-input-sm"
           type="number"
           min="0"
           max="8192"
+          @input="(e) => updateGlobal({ maxDimension: Number(inputValue(e)) })"
         />
         <span class="imagebed-hint">0 = 不缩放</span>
       </div>
@@ -433,12 +433,12 @@ function updateGlobal(patch: Partial<typeof global.value>) {
         <label class="imagebed-label">压缩质量</label>
         <input
           :value="global.quality"
-          @input="(e) => updateGlobal({ quality: Number(inputValue(e)) })"
           class="imagebed-input imagebed-input-sm"
           type="number"
           min="0.1"
           max="1.0"
           step="0.05"
+          @input="(e) => updateGlobal({ quality: Number(inputValue(e)) })"
         />
       </div>
 
@@ -489,8 +489,8 @@ function updateGlobal(patch: Partial<typeof global.value>) {
         </select>
         <button
           class="imagebed-btn imagebed-btn-primary"
-          @click="addProvider"
           :disabled="!addFormPresetId"
+          @click="addProvider"
         >
           创建
         </button>
@@ -510,9 +510,7 @@ function updateGlobal(patch: Partial<typeof global.value>) {
       >
         <div class="imagebed-provider-info">
           <span class="imagebed-provider-name">{{ provider.name }}</span>
-          <span v-if="provider.kind === 'http'" class="imagebed-badge imagebed-badge-http"
-            >HTTP</span
-          >
+          <span v-if="provider.kind === 'http'" class="imagebed-badge imagebed-badge-http">HTTP</span>
           <span v-if="store.isDefaultProvider(provider.id)" class="imagebed-badge">默认</span>
           <span v-if="!provider.enabled" class="imagebed-badge imagebed-badge-off">未启用</span>
         </div>
@@ -564,8 +562,7 @@ function updateGlobal(patch: Partial<typeof global.value>) {
         {{ selectedPreset.note }}
       </span>
       <div v-if="isQiniuPreset" class="imagebed-alert" role="alert">
-        <strong>不支持私有桶：</strong
-        >七牛空间的访问控制必须设为「公开」。私有空间需要七牛自有签名下载（非 S3
+        <strong>不支持私有桶：</strong>七牛空间的访问控制必须设为「公开」。私有空间需要七牛自有签名下载（非 S3
         兼容协议），上传后的图片将无法显示或回读。
       </div>
       <div v-if="isAwsPreset" class="imagebed-alert" role="alert">
@@ -581,8 +578,8 @@ function updateGlobal(patch: Partial<typeof global.value>) {
           <label class="imagebed-label">Scheme</label>
           <select
             :value="selectedProvider.s3.scheme"
-            @change="(e) => store.updateProviderS3(selectedProvider!.id, { scheme: inputValue(e) })"
             class="imagebed-select imagebed-select-sm"
+            @change="(e) => store.updateProviderS3(selectedProvider!.id, { scheme: inputValue(e) })"
           >
             <option value="https">https</option>
             <option value="http">http</option>
@@ -593,9 +590,9 @@ function updateGlobal(patch: Partial<typeof global.value>) {
           <label class="imagebed-label">Endpoint</label>
           <input
             :value="selectedProvider.s3.endpoint"
-            @input="(e) => updateEndpoint(selectedProvider!.id, inputValue(e))"
             class="imagebed-input"
             :placeholder="selectedPreset?.endpoint || 's3.example.com'"
+            @input="(e) => updateEndpoint(selectedProvider!.id, inputValue(e))"
           />
           <span class="imagebed-hint">不含 http(s):// 前缀</span>
         </div>
@@ -603,8 +600,8 @@ function updateGlobal(patch: Partial<typeof global.value>) {
           <label class="imagebed-label">Bucket</label>
           <input
             :value="selectedProvider.s3.bucket"
-            @input="(e) => store.updateProviderS3(selectedProvider!.id, { bucket: inputValue(e) })"
             class="imagebed-input"
+            @input="(e) => store.updateProviderS3(selectedProvider!.id, { bucket: inputValue(e) })"
           />
           <span class="imagebed-hint">{{ bucketHint }}</span>
         </div>
@@ -612,9 +609,9 @@ function updateGlobal(patch: Partial<typeof global.value>) {
           <label class="imagebed-label">Region</label>
           <input
             :value="selectedProvider.s3.region"
-            @input="(e) => updateRegion(selectedProvider!.id, inputValue(e))"
             class="imagebed-input"
             :placeholder="selectedPreset?.region || 'us-east-1'"
+            @input="(e) => updateRegion(selectedProvider!.id, inputValue(e))"
           />
           <span class="imagebed-hint">
             留空保存后自动补 {{ selectedPreset?.region || 'us-east-1' }}（SigV4
@@ -625,10 +622,10 @@ function updateGlobal(patch: Partial<typeof global.value>) {
           <label class="imagebed-label">Access Key ID</label>
           <input
             :value="selectedProvider.s3.accessKeyId"
+            class="imagebed-input"
             @input="
               (e) => store.updateProviderS3(selectedProvider!.id, { accessKeyId: inputValue(e) })
             "
-            class="imagebed-input"
           />
         </div>
         <div class="imagebed-row">
@@ -636,10 +633,10 @@ function updateGlobal(patch: Partial<typeof global.value>) {
           <input
             type="password"
             :value="secretValue(selectedProvider.id)"
-            @input="(e) => updateSecret(selectedProvider!.id, inputValue(e))"
-            @change="() => persistSecret(selectedProvider!.id)"
             class="imagebed-input"
             placeholder="加密保存到配置文件"
+            @input="(e) => updateSecret(selectedProvider!.id, inputValue(e))"
+            @change="() => persistSecret(selectedProvider!.id)"
           />
           <span v-if="credentialHint" class="imagebed-hint" :class="credentialHintClass">
             {{ credentialHint }}
@@ -649,11 +646,11 @@ function updateGlobal(patch: Partial<typeof global.value>) {
           <label class="imagebed-label">下载域名</label>
           <input
             :value="selectedProvider.s3.publicDomain ?? ''"
+            class="imagebed-input"
+            placeholder="img.example.com"
             @input="
               (e) => store.updateProviderS3(selectedProvider!.id, { publicDomain: inputValue(e) })
             "
-            class="imagebed-input"
-            placeholder="img.example.com"
           />
           <span class="imagebed-hint warn">
             空间绑定的 CDN/源站域名（不要填 S3 Endpoint；测试域名仅 30 天有效）
@@ -663,12 +660,12 @@ function updateGlobal(patch: Partial<typeof global.value>) {
           <label class="imagebed-label">公网 URL 模板</label>
           <input
             :value="selectedProvider.s3.publicUrlTemplate"
+            class="imagebed-input"
+            :placeholder="selectedPreset?.publicUrlTemplate || 'https://{bucket}.{endpoint}/{key}'"
             @input="
               (e) =>
                 store.updateProviderS3(selectedProvider!.id, { publicUrlTemplate: inputValue(e) })
             "
-            class="imagebed-input"
-            :placeholder="selectedPreset?.publicUrlTemplate || 'https://{bucket}.{endpoint}/{key}'"
           />
           <span class="imagebed-hint" :class="{ warn: isQiniuPreset }">{{ publicUrlHint }}</span>
         </div>
@@ -706,11 +703,11 @@ function updateGlobal(patch: Partial<typeof global.value>) {
           <label class="imagebed-label">上传地址</label>
           <input
             :value="selectedProvider.http.uploadUrl"
+            class="imagebed-input"
+            :placeholder="selectedPreset?.http?.uploadUrl || 'https://your.site/api/upload'"
             @input="
               (e) => store.updateProviderHttp(selectedProvider!.id, { uploadUrl: inputValue(e) })
             "
-            class="imagebed-input"
-            :placeholder="selectedPreset?.http?.uploadUrl || 'https://your.site/api/upload'"
           />
           <span class="imagebed-hint">接口地址；多图床配置可拼 ?uploader=xxx&configName=yyy</span>
         </div>
@@ -718,11 +715,11 @@ function updateGlobal(patch: Partial<typeof global.value>) {
           <label class="imagebed-label">文件字段名</label>
           <input
             :value="selectedProvider.http.fileField"
+            class="imagebed-input imagebed-input-sm"
+            placeholder="file"
             @input="
               (e) => store.updateProviderHttp(selectedProvider!.id, { fileField: inputValue(e) })
             "
-            class="imagebed-input imagebed-input-sm"
-            placeholder="file"
           />
           <span class="imagebed-hint">PicGo-Server 2.4.0+ 用 files；按服务商文档调整</span>
         </div>
@@ -730,25 +727,23 @@ function updateGlobal(patch: Partial<typeof global.value>) {
           <label class="imagebed-label">提取路径</label>
           <input
             :value="selectedProvider.http.urlJsonPath"
+            class="imagebed-input imagebed-input-sm"
+            placeholder="result/0"
             @input="
               (e) => store.updateProviderHttp(selectedProvider!.id, { urlJsonPath: inputValue(e) })
             "
-            class="imagebed-input imagebed-input-sm"
-            placeholder="result/0"
           />
-          <span class="imagebed-hint"
-            >响应 JSON 中 URL 的路径（result/0、data.url）；留空取正文首个链接</span
-          >
+          <span class="imagebed-hint">响应 JSON 中 URL 的路径（result/0、data.url）；留空取正文首个链接</span>
         </div>
         <div class="imagebed-row">
           <label class="imagebed-label">Bearer Token</label>
           <input
             type="password"
             :value="headerValue(selectedProvider.id, 'Authorization')"
-            @input="(e) => updateHeader(selectedProvider!.id, 'Authorization', inputValue(e))"
-            @change="() => persistSecret(selectedProvider!.id)"
             class="imagebed-input"
             placeholder="无需鉴权可留空"
+            @input="(e) => updateHeader(selectedProvider!.id, 'Authorization', inputValue(e))"
+            @change="() => persistSecret(selectedProvider!.id)"
           />
           <span v-if="credentialHint" class="imagebed-hint" :class="credentialHintClass">
             {{ credentialHint }}
@@ -758,10 +753,10 @@ function updateGlobal(patch: Partial<typeof global.value>) {
           <label class="imagebed-label">请求体格式</label>
           <select
             :value="selectedProvider.http.bodyFormat"
+            class="imagebed-select imagebed-select-sm"
             @change="
               (e) => store.updateProviderHttp(selectedProvider!.id, { bodyFormat: inputValue(e) })
             "
-            class="imagebed-select imagebed-select-sm"
           >
             <option value="multipart">multipart（表单文件）</option>
             <option value="raw">raw（直接字节）</option>
@@ -774,15 +769,15 @@ function updateGlobal(patch: Partial<typeof global.value>) {
       <div class="imagebed-row imagebed-action-row">
         <button
           class="imagebed-btn imagebed-btn-primary"
-          @click="handleTestUpload"
           :disabled="isTesting"
+          @click="handleTestUpload"
         >
           {{ isTesting ? '测试中...' : '测试上传' }}
         </button>
         <button
           class="imagebed-btn imagebed-btn-primary"
-          @click="handleSave"
           :disabled="store.isSaving"
+          @click="handleSave"
         >
           {{ store.isSaving ? '保存中...' : '保存配置' }}
         </button>
