@@ -61,6 +61,7 @@ export const TAURI_COMMANDS = {
   writeTextFile: 'write_text_file',
   searchWorkspace: 'search_workspace',
   cancelSearch: 'cancel_search',
+  scanWorkspaceLinks: 'scan_workspace_links',
   listSystemFonts: 'list_system_fonts',
   checkUpdate: 'check_update',
   imagebedListPresets: 'imagebed_list_presets',

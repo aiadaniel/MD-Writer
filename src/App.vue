@@ -18,6 +18,7 @@ import { isMac } from './utils/platform';
 import { TABLE_MENU_COMMANDS } from './commands/menu-presets';
 import { usePanelResize, PANEL_WIDTH_LIMITS } from './composables/usePanelResize';
 import { useWorkspaceSession } from './composables/useWorkspaceSession';
+import { useLinkIndex } from './composables/useLinkIndex';
 const CommandPalette = defineAsyncComponent(() => import('./components/Editor/CommandPalette.vue'));
 const ImageFullscreenOverlay = defineAsyncComponent(() => import('./components/Editor/ImageFullscreenOverlay.vue'));
 const ImagePreviewView = defineAsyncComponent(() => import('./components/Editor/ImagePreviewView.vue'));
@@ -38,6 +39,8 @@ import TitleBar from './components/Layout/TitleBar.vue';
 import EditorToolbar from './components/Layout/EditorToolbar.vue';
 const SettingsModal = defineAsyncComponent(() => import('./components/Settings/SettingsModal.vue'));
 import SidebarOutlinePanel from './components/Editor/SidebarOutlinePanel.vue';
+import SidebarBacklinksPanel from './components/Editor/SidebarBacklinksPanel.vue';
+const GraphView = defineAsyncComponent(() => import('./components/Graph/GraphView.vue'));
 import { useFileStore } from './stores/file';
 import { useTabsStore, type TabState } from './stores/tabs';
 import { useAiUsageBadge } from './composables/useAiUsage';
@@ -357,6 +360,62 @@ const {
 } = workspaceSession;
 const { autoSaveStatus, externalFileWarning } = documentSession;
 
+const {
+  linksStore: linkIndex,
+  showBacklinks,
+  setPanelTab,
+  togglePanelTab,
+  scheduleRefresh: scheduleLinkRefresh,
+  scheduleAfterEdit: scheduleLinkRefreshAfterEdit,
+  createTarget: handleCreateLinkTarget,
+  navigate: handleLinkNavigate,
+} = useLinkIndex({
+  rootFolder,
+  flushTab,
+  openDocument: handleOpenFile,
+});
+
+const isGraphOpen = ref(false);
+
+function openGraph() {
+  if (!rootFolder.value) return;
+  scheduleLinkRefresh(0);
+  isGraphOpen.value = true;
+}
+
+function closeGraph() {
+  isGraphOpen.value = false;
+}
+
+/** 从关系图返回右栏面板：点击「大纲视图 / 反向链接」先关闭关系图再切换标签。 */
+function switchPanelTab(tab: 'outline' | 'backlinks') {
+  if (isGraphOpen.value) isGraphOpen.value = false;
+  setPanelTab(tab);
+}
+
+function openGraphNode(path: string) {
+  isGraphOpen.value = false;
+  void handleOpenFile(path, false);
+}
+
+// 反链索引：跟随当前文件与工作区变化刷新。编辑器内容回写有 300ms 节流，
+// 这里再叠一层更长的防抖，避免输入过程中反复扫描整库。
+watch(
+  currentFilePath,
+  (path) => {
+    linkIndex.setCurrentPath(path ?? null);
+    scheduleLinkRefresh(800);
+  },
+  { immediate: true },
+);
+watch(rootFolder, () => scheduleLinkRefresh(800));
+watch(
+  () => activeTab.value.content,
+  () => {
+    if (showBacklinks.value) scheduleLinkRefreshAfterEdit();
+  },
+);
+
 // AI Dock 引用（供命令面板 ai.* 命令触发功能）
 const aiDockRef = ref<InstanceType<NonNullable<typeof AiDock>> | null>(null);
 
@@ -414,6 +473,9 @@ const {
 // 只有这里能拿到 rootFolder、脏标签内容与编辑器实例，store 不该知道这些。
 const sidebarTab = ref<'files' | 'search'>('files');
 const sidebarRef = ref<InstanceType<typeof Sidebar> | null>(null);
+const outlinePanelRef = ref<InstanceType<typeof SidebarOutlinePanel> | null>(null);
+const outlineAllExpanded = computed(() => outlinePanelRef.value?.allExpanded ?? true);
+const outlineAllCollapsed = computed(() => outlinePanelRef.value?.allCollapsed ?? true);
 
 /** 收集所有脏标签的内容作为覆盖项：搜索读内存优先于磁盘，结果与编辑器一致。 */
 function collectSearchOverrides(): SearchBufferOverride[] {
@@ -980,6 +1042,8 @@ const { executeCommand } = useCommandDispatcher({
   openImageManager: () => {
     isImageManagerOpen.value = true;
   },
+  toggleBacklinks: togglePanelTab,
+  openGraph,
   openCommandPalette,
   openShortcuts: openShortcutsModal,
   openGotoLine,
@@ -1193,7 +1257,7 @@ onUnmounted(() => {
         :class="{ 'focus-mode-editor': settingsStore.isFocusMode }"
       >
         <TabBar
-          v-if="!settingsStore.isFocusMode"
+          v-if="!settingsStore.isFocusMode && !isGraphOpen"
           :tabs="tabList"
           :active-id="activeTabId"
           @activate="handleTabActivate"
@@ -1206,7 +1270,15 @@ onUnmounted(() => {
           @new="handleTabNew"
         />
 
-        <div class="tab-panes relative flex-1 min-h-0 overflow-hidden">
+        <div v-if="isGraphOpen" class="flex-1 min-h-0">
+          <GraphView
+            :index="linkIndex.index"
+            @open="openGraphNode"
+            @close="closeGraph"
+          />
+        </div>
+
+        <div v-else class="tab-panes relative flex-1 min-h-0 overflow-hidden">
           <div
             v-for="tab in tabList"
             :key="tab.id"
@@ -1282,11 +1354,84 @@ onUnmounted(() => {
           borderColor: 'var(--border-color)',
         }"
       >
+        <div
+          class="flex-shrink-0 flex items-center gap-1 px-2 pt-2 text-xs"
+          style="color: var(--text-color)"
+          data-tauri-no-drag
+        >
+          <button
+            type="button"
+            class="px-2 py-1 rounded"
+            :class="showBacklinks ? '' : 'font-semibold'"
+            :style="showBacklinks ? { color: 'var(--muted-color)' } : { background: 'var(--hover-bg)' }"
+            @click="switchPanelTab('outline')"
+          >
+            大纲视图
+          </button>
+          <template v-if="!showBacklinks">
+            <button
+              type="button"
+              class="panel-header-icon"
+              :disabled="outlineAllExpanded"
+              :title="outlineAllExpanded ? '大纲已全部展开' : '展开大纲层级'"
+              @click="outlinePanelRef?.expandAll()"
+            >
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4">
+                <path d="M7 7l3 3 3-3" />
+                <path d="M7 12l3 3 3-3" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="panel-header-icon"
+              :disabled="outlineAllCollapsed"
+              :title="outlineAllCollapsed ? '大纲已全部收起' : '收起大纲层级'"
+              @click="outlinePanelRef?.collapseAll()"
+            >
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4">
+                <path d="M7 13l3-3 3 3" />
+                <path d="M7 8l3-3 3 3" />
+              </svg>
+            </button>
+          </template>
+          <button
+            type="button"
+            class="ml-auto px-2 py-1 rounded"
+            :class="showBacklinks ? 'font-semibold' : ''"
+            :style="showBacklinks ? { background: 'var(--hover-bg)' } : { color: 'var(--muted-color)' }"
+            @click="switchPanelTab('backlinks')"
+          >
+            反向链接 ({{ linkIndex.incoming.length }})
+          </button>
+          <button
+            type="button"
+            class="ml-auto px-2 py-1 rounded"
+            style="color: var(--muted-color)"
+            title="打开关系图"
+            @click="openGraph"
+          >
+            关系图
+          </button>
+        </div>
         <SidebarOutlinePanel
+          v-if="!showBacklinks"
+          ref="outlinePanelRef"
           :doc-id="activeTabId"
           :items="outlineItems"
           :active-pos="activeOutlinePos"
           @scroll-to="scrollToHeading"
+        />
+        <SidebarBacklinksPanel
+          v-else
+          :incoming="linkIndex.incoming"
+          :outgoing="linkIndex.outgoing"
+          :unresolved="linkIndex.unresolved"
+          :current-path="currentFilePath"
+          :status="linkIndex.status"
+          :error="linkIndex.error"
+          :truncated="linkIndex.index.truncated"
+          @open-file="handleLinkNavigate"
+          @create-target="handleCreateLinkTarget"
         />
       </aside>
     </div>
@@ -1500,5 +1645,30 @@ onUnmounted(() => {
   background-color: rgba(99, 102, 241, 0.12);
   color: var(--primary-color);
   font-weight: 600;
+}
+
+.panel-header-icon {
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-color);
+  opacity: 0.55;
+  cursor: pointer;
+  transition: background-color 0.15s, opacity 0.15s;
+}
+
+.panel-header-icon:hover:not(:disabled) {
+  background-color: var(--hover-bg);
+  opacity: 1;
+}
+
+.panel-header-icon:disabled {
+  opacity: 0.25;
+  cursor: default;
 }
 </style>

@@ -79,6 +79,8 @@ export interface Settings {
   sidebarWidth: number;
   /** 右侧大纲面板宽度（px） */
   outlineWidth: number;
+  /** 右栏当前显示的标签页 */
+  rightPanelTab: 'outline' | 'backlinks';
   /** Config version */
   configVersion: number;
   /** 自定义工具栏布局：分组顺序 + 每组按钮顺序；空数组回退内置默认布局 */
@@ -137,6 +139,7 @@ const DEFAULT_SETTINGS: Settings = {
   historyMaxDays: 7,
   sidebarWidth: PANEL_WIDTH_LIMITS.sidebar.default,
   outlineWidth: PANEL_WIDTH_LIMITS.outline.default,
+  rightPanelTab: 'outline',
   toolbarLayout: [],
   toolbarVisible: true,
   // 默认大图标（25.5px，1.5 倍）：这是作者日常使用的档位，小图标可在设置里切回。
@@ -144,7 +147,7 @@ const DEFAULT_SETTINGS: Settings = {
   configVersion: 6,
 };
 
-const CURRENT_CONFIG_VERSION = 17;
+const CURRENT_CONFIG_VERSION = 18;
 let saveTimeout: ReturnType<typeof setTimeout> | null = null;
 let stopSettingsWatcher: WatchStopHandle | null = null;
 let stopFocusModeWatcher: WatchStopHandle | null = null;
@@ -177,6 +180,8 @@ let stopFocusModeWatcher: WatchStopHandle | null = null;
  *
  * 配置迁移（v17）：新增内容悬浮菜单 / 表格悬浮菜单两个显隐开关，默认显示。
  * 归一化时 DEFAULT_SETTINGS 已补齐缺失字段，迁移函数无需额外处理。
+ *
+ * 配置迁移（v18）：新增右栏标签选择（大纲 / 反向链接），默认大纲。
  */
 function migrateSettings(stored: Partial<Settings>): Partial<Settings> {
   const version = stored.configVersion ?? 0;
@@ -218,6 +223,10 @@ function migrateSettings(stored: Partial<Settings>): Partial<Settings> {
     next.toolbarLayout = dropToolbarMenuGroupsV16(
       next.toolbarLayout ?? stored.toolbarLayout ?? [],
     );
+  }
+  if (version < 18) {
+    // v18 新增右栏标签选择；缺省值由 DEFAULT_SETTINGS 合并，这里显式写入便于查迁移历史。
+    next.rightPanelTab = stored.rightPanelTab ?? 'outline';
   }
   return next;
 }

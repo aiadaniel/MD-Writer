@@ -168,6 +168,59 @@ pub struct PathResult {
 }
 
 // ---------------------------------------------------------------------------
+// 反向链接 / 关系图：工作区 wikilink 扫描
+// ---------------------------------------------------------------------------
+
+/// 一次链接扫描的入参。字段与全文搜索保持一致：未保存标签内容覆盖磁盘内容。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkScanOptions {
+    /// 前端请求 id，用于丢弃过期响应。
+    pub request_id: String,
+    pub root_path: String,
+    /// 扫描文件数上限，默认 20000。
+    #[serde(default)]
+    pub max_files: Option<u32>,
+    /// 单文件字节上限，默认 2 MiB。
+    #[serde(default)]
+    pub max_file_bytes: Option<u64>,
+    #[serde(default)]
+    pub buffer_overrides: Vec<SearchBufferOverride>,
+}
+
+/// 单条 wikilink 出现记录。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkOccurrence {
+    /// 源文件绝对路径（统一正斜杠）。
+    pub source_path: String,
+    /// 1-based 行号。
+    pub line: u32,
+    /// 1-based 字符列。
+    pub column: u32,
+    /// 原始 target（含 `#anchor` 部分）。
+    pub raw_target: String,
+    /// 显示别名，可为空。
+    pub alias: String,
+    /// 命中所在行的文本（截断到 512 字符）。
+    pub line_text: String,
+    /// 来自未保存缓冲区。
+    pub from_buffer: bool,
+}
+
+/// 一次链接扫描的响应。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkScanResponse {
+    pub request_id: String,
+    pub occurrences: Vec<LinkOccurrence>,
+    pub scanned_files: u32,
+    pub truncated: bool,
+    pub skipped_large: u32,
+    pub elapsed_ms: u64,
+}
+
+// ---------------------------------------------------------------------------
 // 跨文件全文搜索
 // ---------------------------------------------------------------------------
 

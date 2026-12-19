@@ -131,6 +131,44 @@ describe('WikilinkResolver', () => {
     });
   });
 
+  describe('resolveWithCandidates', () => {
+    it('keeps the legacy resolve() behavior for duplicate basenames', () => {
+      wikilinkResolver.buildFromTree([
+        { is_dir: false, is_md: true, path: '/root/a/Page.md', children: null },
+        { is_dir: false, is_md: true, path: '/root/b/Page.md', children: null },
+      ]);
+
+      expect(wikilinkResolver.resolve('Page')).toBe('/root/b/Page.md');
+      expect(wikilinkResolver.candidatesFor('Page')).toEqual(['/root/a/Page.md', '/root/b/Page.md']);
+    });
+
+    it('prefers the candidate in the source directory', () => {
+      wikilinkResolver.buildFromTree([
+        { is_dir: false, is_md: true, path: '/root/a/Page.md', children: null },
+        { is_dir: false, is_md: true, path: '/root/b/Page.md', children: null },
+      ]);
+
+      expect(wikilinkResolver.resolveWithCandidates('Page', '/root/b/Note.md')).toBe(
+        '/root/b/Page.md',
+      );
+    });
+
+    it('falls back to shallowest path for cross-directory duplicates', () => {
+      wikilinkResolver.buildFromTree([
+        { is_dir: false, is_md: true, path: '/root/deep/nested/Page.md', children: null },
+        { is_dir: false, is_md: true, path: '/root/Page.md', children: null },
+      ]);
+
+      expect(wikilinkResolver.resolveWithCandidates('Page', '/root/other/Note.md')).toBe(
+        '/root/Page.md',
+      );
+    });
+
+    it('returns null for unresolved targets', () => {
+      expect(wikilinkResolver.resolveWithCandidates('Missing')).toBeNull();
+    });
+  });
+
   describe('clear', () => {
     it('clears the index', () => {
       wikilinkResolver.buildFromTree([

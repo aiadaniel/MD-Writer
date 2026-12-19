@@ -11,19 +11,12 @@ import { Node, mergeAttributes, InputRule } from '@tiptap/vue-3';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { TextSelection } from '@tiptap/pm/state';
 import type { Node as PMNode } from '@tiptap/pm/model';
+import { findWikilinkSourceInText } from './wikilink-source';
 
 function wikilinkToSource(node: PMNode): string {
   const target = (node.attrs.target as string) || '';
   const alias = (node.attrs.alias as string) || '';
   return alias ? `[[${target}|${alias}]]` : `[[${target}]]`;
-}
-
-function parseWikilinkSource(text: string): { target: string; alias: string } | null {
-  const m = /^\[\[([^\]|]+)(?:\|([^\]]*))?\]\]$/.exec(text);
-  if (!m) return null;
-  const target = m[1].trim();
-  if (!target) return null;
-  return { target, alias: (m[2] || '').trim() };
 }
 
 interface WikilinkEditState {
@@ -100,6 +93,11 @@ export const Wikilink = Node.create({
             if (tr.getMeta(editKey)?.revertDone) {
               return { editing: false, shouldRevert: false };
             }
+            // 编辑器失焦：光标已离开，标记待还原。
+            if (tr.getMeta(editKey)?.stopEdit) {
+              if (!prev.editing) return prev;
+              return { editing: false, shouldRevert: true };
+            }
 
             if (!tr.docChanged && !tr.selectionSet) return prev;
 
@@ -147,6 +145,17 @@ export const Wikilink = Node.create({
             view.dispatch(tr);
             return true;
           },
+          handleDOMEvents: {
+            // 点击编辑器外部时不会派发 selection 事务：这里显式标记待还原，
+            // 否则源码文本会一直停留在纯文本状态，直到重新打开文档。
+            blur(view) {
+              const state = editKey.getState(view.state);
+              if (!state?.editing) return false;
+              const tr = view.state.tr.setMeta(editKey, { stopEdit: true });
+              view.dispatch(tr);
+              return false;
+            },
+          },
         },
         appendTransaction(_transactions, _oldState, newState) {
           const ps = editKey.getState(newState);
@@ -158,14 +167,23 @@ export const Wikilink = Node.create({
           const tr = newState.tr;
           let found = false;
 
-          // 扫描整个文档，把匹配 [[...]] 模式的纯文本节点还原回 wikilink
-          newState.doc.descendants((node, pos) => {
+          // 扫描整个文档，把文本中的 [[...]] 片段还原回 wikilink。
+          // Ctrl+单击编辑后，这段文本常与前后文字同处一个 text node，
+          // 必须做局部替换，不能要求整个节点恰好等于源码。
+          newState.doc.descendants((node, pos, parent) => {
             if (found || !node.isText) return true;
+            // 代码块里的 [[...]] 不是链接
+            if (parent?.type.spec.code) return true;
 
-            const parsed = parseWikilinkSource(node.text || '');
+            const text = node.text || '';
+            const parsed = findWikilinkSourceInText(text);
             if (!parsed) return true;
 
-            tr.replaceWith(pos, pos + node.nodeSize, wikilinkType.create(parsed));
+            const replacement = [];
+            if (parsed.from > 0) replacement.push(newState.schema.text(text.slice(0, parsed.from)));
+            replacement.push(wikilinkType.create({ target: parsed.target, alias: parsed.alias }));
+            if (parsed.to < text.length) replacement.push(newState.schema.text(text.slice(parsed.to)));
+            tr.replaceWith(pos, pos + node.nodeSize, replacement);
             found = true;
             return false;
           });

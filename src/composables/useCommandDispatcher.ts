@@ -83,6 +83,10 @@ export interface CommandDispatcherOptions {
   openWorkspaceSearch: () => void;
   /** 打开图片管理视图（图床上传记录列表）。 */
   openImageManager: () => void;
+  /** 切换右栏的大纲 / 反向链接面板。 */
+  toggleBacklinks: () => void;
+  /** 打开工作区关系图视图。 */
+  openGraph: () => void;
 }
 
 export function useCommandDispatcher(options: CommandDispatcherOptions) {
@@ -260,6 +264,12 @@ export function useCommandDispatcher(options: CommandDispatcherOptions) {
         return true;
       case 'view.imageManager':
         options.openImageManager();
+        return true;
+      case 'view.toggleBacklinks':
+        options.toggleBacklinks();
+        return true;
+      case 'view.openGraph':
+        options.openGraph();
         return true;
       case 'view.toggleSidebar':
         options.toggleSidebar();

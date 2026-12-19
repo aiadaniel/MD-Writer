@@ -166,45 +166,12 @@ watch(
   },
   { immediate: true, flush: 'post' },
 );
+
+defineExpose({ expandAll, collapseAll, allExpanded, allCollapsed });
 </script>
 
 <template>
   <div class="flex flex-col flex-1 overflow-hidden">
-    <!-- 大纲标题栏：标题 + 展开全部 / 收起全部 -->
-    <div
-      class="flex-shrink-0 flex items-center justify-between px-4 py-2 text-xs font-semibold border-b"
-      style="border-color: var(--border-color); color: var(--text-color)"
-    >
-      <span>大纲</span>
-      <div class="flex items-center gap-0.5" data-tauri-no-drag>
-        <!-- 大纲树折叠：展开 / 收起大纲层级 -->
-        <button
-          type="button"
-          class="outline-header-btn"
-          :disabled="allExpanded"
-          :title="allExpanded ? '大纲已全部展开' : '展开大纲层级'"
-          @click="expandAll"
-        >
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4">
-            <path d="M7 7l3 3 3-3" />
-            <path d="M7 12l3 3 3-3" />
-          </svg>
-        </button>
-        <button
-          type="button"
-          class="outline-header-btn"
-          :disabled="allCollapsed"
-          :title="allCollapsed ? '大纲已全部收起' : '收起大纲层级'"
-          @click="collapseAll"
-        >
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4">
-            <path d="M7 13l3-3 3 3" />
-            <path d="M7 8l3-3 3 3" />
-          </svg>
-        </button>
-      </div>
-    </div>
-
     <div ref="scrollContainerRef" class="flex-1 overflow-x-hidden overflow-y-auto p-4">
       <div v-if="items.length === 0" class="text-xs text-gray-400 px-2 italic dark:text-[var(--muted-color)]">暂无标题</div>
       <nav class="space-y-0.5">

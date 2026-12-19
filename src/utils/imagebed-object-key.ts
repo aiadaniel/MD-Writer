@@ -16,8 +16,13 @@ const UNTITLED_DOCUMENT = '未命名文档';
  * 保留中文与空格。空段返回空串。
  */
 export function sanitizeKeySegment(raw: string): string {
-  // 去掉控制字符（0x00–0x1F, 0x7F）
-  let cleaned = raw.replace(/[\x00-\x1f\x7f]/g, '');
+  // 去掉控制字符（0x00–0x1F, 0x7F）。按码点过滤，避免正则里的控制字符字面量。
+  let cleaned = Array.from(raw)
+    .filter((ch) => {
+      const code = ch.codePointAt(0) ?? 0;
+      return code > 0x1f && code !== 0x7f;
+    })
+    .join('');
   // 去掉路径分隔符
   cleaned = cleaned.replace(/[/\\]/g, '');
   // 去掉 `..` 段（防止穿越）

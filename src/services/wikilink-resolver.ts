@@ -11,7 +11,7 @@
  * 3. 找不到 → 返回 null（未解析的 wikilink）
  */
 
-import { isAbsolutePath, resolveFrom } from '../utils/path';
+import { dirname, isAbsolutePath, resolveFrom } from '../utils/path';
 
 export interface WikilinkIndexEntry {
   /** basename（不含扩展名），如 "My Page" */
@@ -21,9 +21,12 @@ export interface WikilinkIndexEntry {
 }
 
 type IndexMap = Map<string, string>;
+type CandidatesMap = Map<string, string[]>;
 
 class WikilinkResolver {
   private index: IndexMap = new Map();
+  /** basename → 全部候选路径（反链场景需要显式处理同名文件）。 */
+  private candidates: CandidatesMap = new Map();
 
   /**
    * 从文件树递归构建索引。
@@ -31,6 +34,7 @@ class WikilinkResolver {
    */
   buildFromTree(nodes: readonly { is_dir: boolean; is_md: boolean; path: string; children?: readonly unknown[] | null }[]): void {
     this.index.clear();
+    this.candidates.clear();
     this.collectFromNodes(nodes);
   }
 
@@ -42,6 +46,11 @@ class WikilinkResolver {
         const basename = basenameWithoutExtension(node.path);
         if (basename) {
           this.index.set(basename, node.path);
+          const existing = this.candidates.get(basename) ?? [];
+          if (!existing.includes(node.path)) {
+            existing.push(node.path);
+          }
+          this.candidates.set(basename, existing);
         }
       }
     }
@@ -50,6 +59,35 @@ class WikilinkResolver {
   /** 清空索引 */
   clear(): void {
     this.index.clear();
+    this.candidates.clear();
+  }
+
+  /**
+   * 返回 basename 的全部候选路径（已排序），供反链索引显式处理同名文件。
+   */
+  candidatesFor(target: string): string[] {
+    const key = basenameWithoutExtension(target);
+    return [...(this.candidates.get(key) ?? [])].sort();
+  }
+
+  /**
+   * 歧义感知解析：优先同目录候选，其次路径深度最浅者，最后字典序。
+   * 不修改现有 `resolve()` 的行为，避免影响链接装饰与点击跳转。
+   */
+  resolveWithCandidates(target: string, sourcePath?: string): string | null {
+    const trimmed = target.trim();
+    if (!trimmed) return null;
+    if (isPathLike(trimmed)) {
+      return sourcePath ? resolveFrom(dirname(sourcePath), trimmed) : trimmed;
+    }
+    const candidates = this.candidatesFor(trimmed);
+    if (candidates.length === 0) return null;
+    if (candidates.length === 1) return candidates[0];
+
+    const sourceDir = sourcePath ? dirname(sourcePath) : '';
+    const sameDir = candidates.filter((path) => dirname(path) === sourceDir);
+    const pool = sameDir.length > 0 ? sameDir : candidates;
+    return [...pool].sort((a, b) => depth(a) - depth(b) || a.localeCompare(b))[0];
   }
 
   /**
@@ -74,9 +112,14 @@ class WikilinkResolver {
     return this.index.get(key) ?? null;
   }
 
-  /** 索引大小（测试用） */
+  /** 索引大小（basename 数；同名文件只算一个，测试用） */
   get size(): number {
     return this.index.size;
+  }
+
+  /** 当前索引覆盖的所有 markdown 文件路径（含同名文件）。 */
+  allPaths(): string[] {
+    return [...new Set([...this.candidates.values()].flat())].sort();
   }
 }
 
@@ -88,6 +131,10 @@ function isPathLike(target: string): boolean {
     target.includes('/') ||
     target.includes('\\')
   );
+}
+
+function depth(path: string): number {
+  return path.replace(/\\/g, '/').split('/').filter(Boolean).length;
 }
 
 function basenameWithoutExtension(path: string): string {

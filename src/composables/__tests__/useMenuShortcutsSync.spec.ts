@@ -10,6 +10,11 @@ vi.mock('../../services/tauri/window', () => ({
   refreshNativeMenuShortcuts: refreshNativeMenuShortcutsMock,
 }));
 
+// 原生菜单快捷键重建只在 macOS 生效；测试固定模拟 macOS，避免依赖 CI 运行平台。
+vi.mock('../../utils/platform', () => ({
+  isMac: true,
+}));
+
 describe('useMenuShortcutsSync', () => {
   beforeEach(() => {
     refreshNativeMenuShortcutsMock.mockReset();

@@ -41,7 +41,7 @@ function buildImageBedKey(docPath: string | null, fileName: string, keyPrefix: s
   const docName = docPath
     ? (docPath.split(/[\\/]/).pop() || '未命名文档').replace(/\.(md|markdown)$/, '')
     : '未命名文档';
-  const safeName = fileName.replace(/[\/\\]/g, '').replace(/\.\./g, '').trim();
+  const safeName = fileName.replace(/[/\\]/g, '').replace(/\.\./g, '').trim();
   return `${prefix}/${docName}/${safeName}`;
 }
 
