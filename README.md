@@ -34,7 +34,7 @@
 
 **MD Writer** is a cross-platform, AI-capable, local-first Markdown editor. It combines Tauri 2's native desktop boundaries, a Rust domain core, and a TipTap WYSIWYG editor to deliver a stable, fast, and extensible writing experience. All documents, images, and workspaces stay on your machine by default; when AI is enabled, only the necessary conversation context is sent to the model endpoint you configure.
 
-> Current version: **2.5.1**
+> Current version: **2.6.0**
 
 ## Features
 
