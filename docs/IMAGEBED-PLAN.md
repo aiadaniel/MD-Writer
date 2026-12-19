@@ -1,8 +1,8 @@
 # 图床功能规划（Image Bed）
 
-> 状态：规划中 · 面向版本：2.x · 更新：2026-12-13
+> 状态：已实施并发布（v2.5.0 上线，v2.5.1 补齐 HTTP / AWS / 七牛预设）· 更新：2026-12-17
 >
-> 本文对应 `docs/ROADMAP.md` P9 的「图床上传（PicGo 协议）」长期项，目标是把当前「必须先保存文档才能插图」的限制变成可选项：图床关闭时行为完全不变，开启后粘贴/拖入图片直接上传并插入远程 URL。
+> 本文对应 `docs/ROADMAP.md` P9 的「图床上传（PicGo 协议）」长期项，目标是把「必须先保存文档才能插图」的限制变成可选项：图床关闭时行为完全不变，开启后粘贴/拖入图片直接上传并插入远程 URL。落地后的配置说明见 `docs/IMAGEBED-GUIDE.md`；后续增量见 `docs/POST-IMAGEBED-ROADMAP.md`。
 
 ## 1. 背景与现状
 
@@ -14,13 +14,13 @@
 - 序列化：`![alt](src "title")` 由 `src/components/Editor/tiptap/markdown/serializer.ts` / `parser.ts` 处理；图片宽高以 `#width=&height=` fragment 编码（`extensions/image.ts`）。远程 URL 是合法 `src`，Markdown 语法层无需改动。
 - 其他入口：`src/services/tauri/document.ts` 已封装 `importDocumentImage()`（从本地文件导入图片到 `.images/`），当前唯一调用方是 `App.vue` 的 `handleInsertDroppedImage`（窗口级拖入图片文件）；本期不单独接入图床，但后续可作为「本地图片一键上传图床」的入口。除粘贴/拖放外没有菜单、工具栏或命令面板插图入口。
 - 配置：主设置 `~/.md-writer/settings.json`（`src/stores/settings.ts`，`CURRENT_CONFIG_VERSION=17`，增量迁移 + 300ms 防抖写盘，Rust 侧 `src-tauri/src/commands/config.rs`）；AI 配置独立存 `~/.md-writer/ai-config.json`（`src/stores/aiConfig.ts` + `src/services/tauri/ai.ts` + `src-tauri/src/commands/ai.rs`）。
-- 网络：Rust 侧已有 `reqwest 0.12`（仅 `json`/`stream` feature，**没有 multipart**）、`tokio`、`base64`、`sha2`；`image.rs` 只有下载图片，没有上传能力；**没有 keychain 依赖，需新增 `keyring` crate**。注意 `keyring` 3.x 必须显式启用平台后端特性（macOS `apple-native` / Windows `windows-native` / Linux `sync-secret-service`）：不启用时编译进的是 `mock` 后端，`set_password` 返回成功但不落盘、`get_password` 永远 `NoEntry`，凭据会静默丢失。
+- 网络（规划基线，多数已落地）：Rust 侧已有 `reqwest 0.12`（规划时仅 `json`/`stream`，已为 HTTP 图床补上 `multipart`）、`tokio`、`base64`、`sha2`；`image.rs` 只有下载图片，没有上传能力。凭据方案最终改为 AES-256-GCM 加密存配置文件（机器绑定密钥），`keyring` crate 仅保留用于读取并迁移旧版钥匙串凭据，不再作为主存储；`keyring` 3.x 需显式启用平台后端特性（macOS `apple-native` / Windows `windows-native` / Linux `sync-secret-service`），不启用时编译进 `mock` 后端会静默丢凭据。
 
 ## 2. 目标与非目标
 
 **本期目标**
 
-1. 支持两类图床 Provider：外部 HTTP 图床服务（PicGo 常见响应格式、可配置）与 S3 兼容对象存储（AWS S3 / 阿里云 OSS / 腾讯云 COS / 华为 OBS / Cloudflare R2 / MinIO 等，内置逐厂商预设，见 §4.4）。
+1. 支持两类图床 Provider：外部 HTTP 图床服务（PicGo 常见响应格式、可配置，v2.5.1 已恢复）与 S3 兼容对象存储（AWS S3 / 阿里云 OSS / 腾讯云 COS / 华为 OBS / 七牛云 Kodo / MinIO 等，内置逐厂商预设，见 §4.4）。Cloudflare R2 预设在 v2.5.0 前移除——它是标准 S3 协议，可用「通用 S3」手动填写。
 2. 多实例配置：新增、编辑、启用/停用、删除、设为默认；设置弹窗新增「图床」分组。
 3. 编辑器粘贴/拖入（含窗口级拖入图片文件）走图床上传并插入远程 URL；**未启用图床时保持现状**（保存到文档同级 `.images/`，相对路径引用）。
 4. 图片管理界面：已上传图片记录列表，支持按 Provider 筛选、搜索、复制 URL / Markdown、删除（远端 + 本地记录）。
@@ -75,8 +75,8 @@ imagebedUpload   saveDocumentImage（现有链路）
   - `global`：`enabled`、`defaultProviderId`、`keyPrefix`（默认 `md-writer`，可自定义）、`maxSizeMb`（默认 10）、`maxDimension`（默认 2560，0 表示不缩放）、`compressEnabled`（默认 false）、`quality`（默认 0.85）、`allowedMimeTypes`
   - `providers[]`：`id`、`presetId`、`name`、`kind`（`http` | `s3`）、`enabled` 及 kind 相关字段
     - HTTP：`uploadUrl`、`method`（默认 POST）、`fileField`（默认 `file`）、`headers: Record<string,string>`（敏感值加密后存配置文件，非敏感 header 直接存配置；敏感 header 由 `sensitiveHeaderKeys: string[]` 显式声明，默认 `["authorization"]`）、`bodyFormat`（`multipart` | `raw`）、`urlJsonPath`（如 `data.url`，空表示取响应正文）
-    - S3：`presetId`（指向 §4.4 厂商预设）、`scheme`（`https` | `http`）、`endpoint`、`bucket`、`region`、`accessKeyId`（非密钥，直接存配置文件）、`secretAccessKey`（存系统钥匙串，配置中只存 `keyringAccount` 标识）、`sessionToken`（可选，用于 STS 临时凭据，同样存钥匙串）、`pathStyle`、`signingService`（V4 签名 service，默认 `s3`）、`payloadHashMode`（`sha256` | `unsigned`，OBS 必须 `unsigned`）、`publicUrlTemplate`、`acl`
-    - **`keyringAccount`**：每个 Provider 的凭据在钥匙串中的定位标识，格式为 `md-writer.imagebed.{providerId}`（自动生成，用户不可编辑）。`write_imagebed_config` 接收完整配置（含明文凭据字段），在 Rust 侧将凭据字段提取写入钥匙串后，从返回的配置中剥离明文凭据只保留 `keyringAccount` 与非敏感字段。前端读取配置时拿到的已是剥离后的版本，凭据明文仅存在于上传/签名那一刻的 Rust 侧内存中。
+    - S3：`presetId`（指向 §4.4 厂商预设）、`scheme`（`https` | `http`）、`endpoint`、`bucket`、`region`、`accessKeyId`（非密钥，直接存配置文件）、`secretAccessKey`（AES-256-GCM 加密后存配置文件）、`sessionToken`（可选，用于 STS 临时凭据，同样加密存储）、`pathStyle`、`signingService`（V4 签名 service，默认 `s3`）、`payloadHashMode`（`sha256` | `unsigned`，OBS 必须 `unsigned`）、`publicUrlTemplate`、`acl`
+    - **凭据字段（实际实现）**：凭据以 AES-256-GCM 密文（`enc:v1:` 前缀）直接存本配置文件，格式不再有独立的 `keyringAccount` 标识（该字段仅旧版钥匙串方案使用，升级前存的凭据读取时自动迁移为加密存储并清理钥匙串条目）。`write_imagebed_config` 接收完整配置（含明文凭据字段），在 Rust 侧加密后从返回配置中剥离凭据只保留密文与非敏感字段。前端读取配置时拿到的已是剥离后的版本，凭据明文仅存在于上传/签名那一刻的 Rust 侧内存中。
     - **凭据字段**：`secretAccessKey`、`sessionToken` 及 HTTP `headers` 中的敏感值以 `enc:v1:` 前缀加密后落盘配置文件；上传时 Rust 端解密为明文供签名/请求使用。
 - `imagebed-index.json`：上传记录 `UploadRecord[]`：`id`、`providerId`、`url`、`key`、`fileName`、`size`、`mimeType`、`sha256`、`markdown`、`createdAtMs`。
 
@@ -107,15 +107,15 @@ trait ImageBedProvider: Send + Sync {
 
 ### 4.4 各厂商 S3 兼容预设（补齐点）
 
-原先规划只写了「S3 兼容」，没有覆盖国内主流厂商。现增加内置预设表，`imagebed_list_presets` 返回给前端，设置面板「添加图床」时选预设即自动填好以下字段，用户只需填 bucket / AK / SK / 自定义域名：
+原先规划只写了「S3 兼容」，没有覆盖国内主流厂商。现增加内置预设表，`imagebed_list_presets` 返回给前端，设置面板「添加图床」时选预设即自动填好以下字段，用户只需填 bucket / AK / SK / 自定义域名。下表为**实际落地**的 7 个 S3 预设（另有 2 个 HTTP 预设见文末），Cloudflare R2 已从预设中移除（用「通用 S3」手动填写）：
 
 | 预设 ID | 厂商 / 服务 | endpoint（不含协议） | region | pathStyle | 签名版本 | 默认公网 URL 模板 | 备注 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `s3-aws` | AWS S3 | `s3.{region}.amazonaws.com` | 用户填写（如 `us-east-1`） | false | v4（service=`s3`） | `https://{bucket}.s3.{region}.amazonaws.com/{key}` | 标准 S3 |
+| `s3-aws` | AWS S3 | `s3.{region}.amazonaws.com` | 用户填写（如 `us-east-1`） | false（强制） | v4（service=`s3`） | `https://{bucket}.{endpoint}/{key}` | 标准 S3；Region 与标准端点双向同步；新桶默认私有（Block Public Access + ACL 禁用），须配桶策略放行 `s3:GetObject`；409 桶名冲突与上传失败实际地域均有提示 |
 | `oss-aliyun` | 阿里云 OSS | `s3.{region}.aliyuncs.com`（S3 兼容端点；如 `s3.oss-cn-hangzhou.aliyuncs.com`） | 如 `oss-cn-hangzhou` | false（**仅支持虚拟主机风格**，path-style 会被拒绝） | v4（service=`s3`；OSS V1 已对新用户关闭） | `https://{bucket}.{endpoint}/{key}` | 必须走 S3 兼容端点才能用 SigV4（[OSS 与 S3 兼容性](https://intl.aliyun.com/help/zh/oss/compatibility-with-amazon-s3)）；**2025-03-20 起新开通用户在内地地域无法用默认外网域名做数据 API，须绑自定义域名（CNAME）**，文档需提示；Bucket 名必须是合法 DNS 名（虚拟主机风格要求） |
 | `cos-tencent` | 腾讯云 COS | `cos.{region}.myqcloud.com` | 如 `ap-guangzhou` | false（2024-01-01 后新建桶仅支持虚拟主机风格） | v4（service=`s3`，按官方现行文档；早期资料写 `cos`，需实测确认） | `https://{bucket}-{appId}.cos.{region}.myqcloud.com/{key}` | Bucket 需带 appId 后缀；endpoint 地域必须与桶一致（COS 不做跨地域重定向） |
-| `obs-huawei` | 华为 OBS | `obs.{region}.myhuaweicloud.com` | 如 `cn-north-4` | **false（OBS S3 兼容 API 要求虚拟主机风格，bucket 放 hostname）** | v4（service=`s3`；payload hash 必须 `UNSIGNED-PAYLOAD`） | `https://{bucket}.{endpoint}/{key}` | S3 兼容 API 与原生 API 不要混用；endpoint 不得带桶名（常见签名失败原因）；新版 boto3/CLI 的 checksum 头问题与我们无关（Rust 侧不发），但 Host 头必须与签名一致 |
-| `r2-cloudflare` | Cloudflare R2 | `{accountId}.r2.cloudflarestorage.com` | `auto` | true（R2 常用 path-style） | v4（service=`s3`） | 用户必填（R2 公网访问需绑定自定义域或 `r2.dev`） | 免流量费，适合图床 |
+| `obs-huawei` | 华为 OBS | `obs.{region}.myhuaweicloud.com` | 如 `cn-north-4`（默认） | **false（强制；OBS S3 兼容 API 要求虚拟主机风格，bucket 放 hostname）** | v4（service=`s3`；payload hash 必须 `UNSIGNED-PAYLOAD`） | `https://{bucket}.{endpoint}/{key}` | S3 兼容 API 与原生 API 不要混用；endpoint 不得带桶名（常见签名失败原因）；region 从 endpoint 自动提取；用户旧配置里的 `pathStyle=true` 会被强制修正 |
+| `qiniu-kodo` | 七牛云 Kodo | 用户填写（S3 兼容端点 `*.qiniucs.com`） | 如 `cn-east-1` | false | v4（service=`s3`） | `https://{domain}/{key}` | 仅支持公开读空间（私有桶无法回读）；`{domain}` 取自「下载域名」字段，模板异常自动重建；保存时校验下载域名 |
 | `minio` | MinIO 自建 | 用户填写（如 `localhost:9000`） | 用户填写（如 `us-east-1`） | true | v4（service=`s3`） | `http://{endpoint}/{bucket}/{key}` | 本地/自建常为 `http`，scheme 可改 |
 | `s3-generic` | 通用 S3 兼容 | 用户填写 | 用户填写 | 用户选择 | v4（service 可配） | 用户填写 | 兜底模板，覆盖其他厂商 |
 
@@ -126,7 +126,8 @@ trait ImageBedProvider: Send + Sync {
 - 厂商差异集中在 preset 中处理，`S3Provider` 主体只有「按配置组装 URL + SigV4 签名 + PUT」一条路径，避免为每个厂商写分支。
 - 区域字符串大小写、是否允许 path-style、是否需要 appId 等由 preset 默认值 + 表单提示表达；配置校验只检查必填项与 URL 格式，不猜测厂商规则。
 - 预设列表定义放 Rust：`src-tauri/src/commands/imagebed.rs` 中 `const PRESETS: &[ImageBedPreset]`，纯函数 `preset_by_id()` 便于单测；前端只定义类型，不重复数据。
-- 表中 endpoint / 签名 service / path-style / payload hash 等厂商细节截至 2026-12 已按各家官方文档核实（阿里云 OSS、腾讯云 COS、华为 OBS、Cloudflare R2），来源链接随表列出。**团队对大部分厂商缺少实际测试环境**，无法逐一真实 PUT 验证：处理口径为——有测试环境的厂商（AWS S3、MinIO 本地）在 PR2 做真实上传验证；无环境的厂商（COS、OBS、OSS、R2）以官方文档 + SigV4 固定向量测试为准，文档与设置 UI 中明确标注「未实测」，上线后收集用户反馈再修正 preset；COS 的 `s3`/`cos` service 名与 OSS 的自定义域名限制是当前最需要实测确认的两处。
+- 表中 endpoint / 签名 service / path-style / payload hash 等厂商细节截至 2026-12 已按各家官方文档核实（AWS S3、阿里云 OSS、腾讯云 COS、华为 OBS、七牛云 Kodo），来源链接随表列出。**团队对大部分厂商缺少实际测试环境**，无法逐一真实 PUT 验证：有测试环境的厂商（AWS S3、MinIO 本地）做真实上传验证；无环境的厂商（COS、OBS、OSS、Kodo）以官方文档 + SigV4 固定向量测试为准，文档与设置 UI 中明确标注「未实测」，上线后收集用户反馈再修正 preset。
+- HTTP 图床（v2.5.1 恢复）另有 2 个预设：`picgo-server`（PicGo 桌面版 2.4.0+ 本地服务，默认 `http://127.0.0.1:36677/upload`，字段 `files`、提取 `result/0`，无删除 API）与 `custom-http`（通用模板，上传地址 / 文件字段名 / 提取路径 / Bearer Token / multipart 或 raw 均可配置）。配置版本随 HTTP 支持升到 2，旧 `kind:"http"` 配置读取时保留并迁移。
 - 与 SSO 的关系：本节补齐的是「各厂商对象存储预设」，与 IAM Identity Center / 企业 SSO 无关；后者属于临时凭据获取与刷新（见 §9），本期仍不做，但配置里的 `sessionToken` 字段已为 STS 场景留好位置。
 
 ### 4.5 对象键命名与同名策略
@@ -179,21 +180,21 @@ trait ImageBedProvider: Send + Sync {
 
 约定：所有命令为非阻塞 async（除纯配置读写）；上传中的进度事件本期不实现，UI 以 spinner 表示；多图逐张调用 `imagebed_upload`，由前端汇总结果。索引写入用文件锁串行化，避免多图并发写坏文件。
 
-**凭据写入流程**：前端将完整 `ImageBedConfigFile`（含明文凭据字段）传给 `write_imagebed_config`；同时（失焦/保存/测试时）对每条非空凭据额外调用一次 `imagebed_save_credential`，保证即使配置整体保存链路出问题，凭据也能独立落钥匙串 → Rust 侧校验后，将 `secretAccessKey` / `sessionToken` / `sensitiveHeaderKeys` 指定的 header 值写入钥匙串（account = `md-writer.imagebed.{providerId}`）→ 从落盘配置中剥离明文凭据，仅保留非敏感字段 + `keyringAccount` → 返回剥离后的配置给前端。读取时 `read_imagebed_config` 返回剥离后的配置；上传/签名时 Rust 侧按 `keyringAccount` 从钥匙串取回明文。删除 Provider 调 `imagebed_delete_provider`，同时清除对应钥匙串条目。
+**凭据写入流程（实际实现）**：凭据统一经 AES-256-GCM 加密后存配置文件，不再写系统钥匙串。前端将完整 `ImageBedConfigFile`（含明文凭据字段）传给 `write_imagebed_config`（或失焦/保存/测试时对单条凭据调 `imagebed_save_credential`）→ Rust 侧校验后，将 `secretAccessKey` / `sessionToken` / 敏感 header 值加密为 `enc:v1:` 前缀密文（机器绑定密钥 = SHA-256(home_dir + 固定盐)）→ 落盘配置只含密文，返回剥离后的配置给前端 → 读取时 `read_imagebed_config` 解密为明文内存态供上传/签名使用，返回前端的配置仍剥离凭据。加密失败时以明文兜底并置 `stored=plain` 提示用户；单字段解密失败不阻塞整体读取。旧版存在钥匙串的凭据读取时自动迁移为加密存储并删除钥匙串条目（keyring crate 仅用于这次迁移）；删除 Provider 时移除配置中的加密凭据字段。
 
 ## 5. 分阶段实施（每阶段可独立成 PR）
 
 ### PR1：配置层与 Rust 命令骨架
 
-新增 `src/services/tauri/imagebed.ts`、`src/stores/imagebedConfig.ts`、`src-tauri/src/commands/imagebed.rs`；修改 `src-tauri/src/models.rs`、`src-tauri/src/commands/mod.rs`、`src-tauri/src/lib.rs`、`src/services/tauri/command-names.ts`；在 `Cargo.toml` 新增 `keyring` crate 依赖（凭据加密方案实施后改为 `aes-gcm`，`keyring` 仅保留用于旧版凭据迁移读取）。
+新增 `src/services/tauri/imagebed.ts`、`src/stores/imagebedConfig.ts`、`src-tauri/src/commands/imagebed.rs`；修改 `src-tauri/src/models.rs`、`src-tauri/src/commands/mod.rs`、`src-tauri/src/lib.rs`、`src/services/tauri/command-names.ts`；在 `Cargo.toml` 新增 `aes-gcm` 等加密依赖；`keyring` crate 仅保留用于旧版凭据迁移读取。
 
-验收：缺文件时读回默认配置（`enabled: false`）；写入校验 id 唯一、URL 协议、必填字段并原子写；`write_imagebed_config` 接收含明文凭据的配置，Rust 侧将凭据写入钥匙串后返回剥离版本（配置文件中 grep 不到明文 AK/SK）；`imagebed_delete_provider` 删除实例时同步清除钥匙串条目；`read_imagebed_config` 返回剥离后的配置；`settings.json` 不受影响。测试：Rust 配置 roundtrip/校验/钥匙串读写/删除清理单测、`src/services/tauri/__tests__/imagebed.spec.ts`、`src/stores/__tests__/imagebedConfig.spec.ts`。
+验收：缺文件时读回默认配置（`enabled: false`）；写入校验 id 唯一、URL 协议、必填字段并原子写；`write_imagebed_config` 接收含明文凭据的配置，Rust 侧将凭据加密为 `enc:v1:` 密文后返回剥离版本（配置文件中 grep 不到明文 AK/SK）；`imagebed_delete_provider` 删除实例时同步移除配置中的加密凭据；`read_imagebed_config` 返回剥离后的配置；`settings.json` 不受影响。测试：Rust 配置 roundtrip/校验/加密读写/解密失败/删除清理单测、`src/services/tauri/__tests__/imagebed.spec.ts`、`src/stores/__tests__/imagebedConfig.spec.ts`。
 
 ### PR2：Provider 上传 / 删除 / 记录
 
-在 `imagebed.rs` 实现 `HttpProvider` 与 `S3Provider`（含 §4.4 七个厂商预设）；同时在 `Cargo.toml` 给 `reqwest` 增加 `multipart` feature；完成 §4.2 列出的全部八个命令注册（含 `mod.rs` 导出）；上传成功写 `imagebed-index.json`。
+在 `imagebed.rs` 实现 `HttpProvider` 与 `S3Provider`（含 §4.4 七个 S3 预设，HTTP 预设 v2.5.1 补齐）；同时在 `Cargo.toml` 给 `reqwest` 增加 `multipart` feature；完成 §4.2 列出的全部命令注册（含 `mod.rs` 导出）；上传成功写 `imagebed-index.json`。
 
-验收：HTTP provider 用本地 mock server 验证 multipart 字段、JSON Path 提取、错误码、`raw` body 模式；S3 用固定时间/固定密钥的签名向量测试，至少覆盖 AWS（virtual-hosted）与 R2（path-style）两种 URL 组装，并覆盖 OBS 的 path-style + `UNSIGNED-PAYLOAD` payload hash 变体；`publicUrlTemplate` 各占位符替换正确（含中文 key 的 percent-encoding 与 `/` 层级保留）；条件 PUT 的 `412` 重试路径有测试；删除后远端与索引一致；密钥不出现在任何错误文本中。真实服务验证限于团队有测试环境的厂商（AWS S3、MinIO 本地），COS/OSS/OBS/R2 以固定向量 + 官方文档为准并标注「未实测」。
+验收：HTTP provider 用本地 mock server 验证 multipart 字段、JSON Path 提取、错误码、`raw` body 模式；S3 用固定时间/固定密钥的签名向量测试，覆盖 AWS（virtual-hosted）与 MinIO（path-style）两种 URL 组装，并覆盖 OBS 的 `UNSIGNED-PAYLOAD` payload hash 变体；`publicUrlTemplate` 各占位符替换正确（含中文 key 的 percent-encoding 与 `/` 层级保留）；条件 PUT 的 `412` 重试路径有测试；删除后远端与索引一致；密钥不出现在任何错误文本中。真实服务验证限于团队有测试环境的厂商（AWS S3、MinIO 本地），COS/OSS/OBS/Kodo 以固定向量 + 官方文档为准并标注「未实测」。
 
 ### PR3：图片校验与压缩
 
@@ -222,13 +223,13 @@ trait ImageBedProvider: Send + Sync {
 
 修改 `src/components/Settings/SettingsSidebarNav.vue`（`SettingsTabKey` 与 tabs 数组）、`SettingsModal.vue`（`tabMeta` + 面板 `v-show`）；新增 `src/components/Settings/ImagebedSettingsPanel.vue`（仿 `AiSettingsPanel.vue`：总开关、按厂商分组的预设快速添加、实例列表「设为默认/启用/删除」、表单自动填入预设字段、测试上传、压缩参数、对象键前缀 `keyPrefix` 设置）和图片管理视图（建议 `src/components/ImageManager/ImageManagerView.vue`，列表/筛选/搜索/复制/删除）。入口：优先在 `src/commands/registry.ts` + `src/composables/useCommandDispatcher.ts` 注册 `view.imageManager` 命令；若想减少首期改动，可先内嵌在设置面板的子区。
 
-**凭据输入交互**：表单中 `secretAccessKey` / `sessionToken` / 敏感 header 值为密码输入框（`type="password"`），新增/编辑时填写；编辑已有 Provider 时凭据字段显示为 `******`，留空表示不修改（`write_imagebed_config` 调用时前端将「留空」的凭据字段填充为空字符串，Rust 侧检测到空值则跳过钥匙串更新，保留旧值）；删除 Provider 时弹确认对话框，提示「将同时清除系统钥匙串中存储的凭据」。`accessKeyId` 为普通文本字段，可回显。
+**凭据输入交互**：表单中 `secretAccessKey` / `sessionToken` / 敏感 header 值为密码输入框（`type="password"`），新增/编辑时填写；编辑已有 Provider 时凭据字段显示为 `******`，留空表示不修改（Rust 侧检测到空值则跳过加密更新，保留旧密文）；删除 Provider 时弹确认对话框，提示「将同时清除配置中存储的加密凭据」。`accessKeyId` 为普通文本字段，可回显。
 
 验收：无 Provider 时显示引导；`capabilities` 不支持删除时不显示删除按钮；删除有确认；错误提示复用现有 toast / `image-paste-warning` 风格；多图上传中显示逐张进度（如「第 N/M 张」），失败张汇总为一条警告。
 
 ### PR6：文档与路线图
 
-在 `README.zh-CN.md` / `docs/` 增补图床配置说明（含 HTTP 响应格式示例、各厂商 S3 兼容预设配置说明、系统钥匙串存储凭据的安全说明与 SSO/STS 的范围说明），把 `docs/ROADMAP.md:385` 的条目标记为完成或拆分。提交按 conventional commits：`feat(imagebed): ...` / `feat(editor): ...` / `docs: ...`。
+在 `README.zh-CN.md` / `docs/` 增补图床配置说明（含 HTTP 响应格式示例、各厂商 S3 兼容预设配置说明、AES 加密存储凭据的安全说明与 SSO/STS 的范围说明），把 `docs/ROADMAP.md` P9 的条目标记为完成。提交按 conventional commits：`feat(imagebed): ...` / `feat(editor): ...` / `docs: ...`。
 
 ### PR7：本地图片一键上传图床（手动批量迁移）
 
@@ -256,7 +257,7 @@ trait ImageBedProvider: Send + Sync {
 ## 6. 关键决策与取舍
 
 - **S3 签名**：推荐引入 `aws-sigv4` + `aws-credential-types` 官方 crate，不手写 SigV4。手写方案在 canonical URI 编码、payload hash、header 排序上极易出错，且各 S3 兼容厂商路径风格不同；官方 crate 用固定向量测试即可验收。代价是首次引入增加编译时间。
-- **密钥存储**：凭据（S3 的 `secretAccessKey`/`sessionToken`、HTTP headers 中的 token）统一存入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service），通过 `keyring` crate 读写；配置文件 `imagebed-config.json` 中只保留非敏感字段（endpoint、bucket、region、preset 等），凭据字段以 `keyringAccount` 标识定位钥匙串条目。读取时仅 Rust 侧调用 `keyring` 获取明文，不经过前端 IPC 明文传递。凭据不进入 `settings.json`；钥匙串不可用（锁定/拒绝授权/后端缺失）时按降级策略写入 `imagebed-config.json` 并在设置面板明示，功能不中断。写入后一律回读校验，避免「接口返回成功但未持久化」的静默丢失。
+- **密钥存储**：凭据（S3 的 `secretAccessKey`/`sessionToken`、HTTP headers 中的 token）统一用 AES-256-GCM 加密后存 `imagebed-config.json`（`enc:v1:` 前缀，机器绑定密钥），读取时 Rust 侧解密为内存态，不经过前端 IPC 明文传递；凭据不进入 `settings.json`。加密失败以明文兜底并在设置面板明示（`stored=plain`），功能不中断；解密失败视为该凭据未配置并返回明确错误。旧版钥匙串凭据读取时自动迁移为加密存储并清理钥匙串条目。写入后回读校验，避免「接口返回成功但未持久化」的静默丢失。
 - **图片处理位置**：前端 canvas 做压缩（无 Rust image crate 依赖、链路与现有 base64 一致），Rust 只做兜底校验。默认 `maxSizeMb=10`，先压缩再过 IPC；GIF/SVG 不压缩。
 - **失败不自动回退本地**：回退会造成同一篇文档中相对路径与远程 URL 混用，语义混乱且用户不知情；只在用户显式关闭图床后走 `.images/`。错误提示带原因，图片字节留在剪贴板可重试。
 - **未保存文档**：图床开启时不检查 `currentFile.path`（解决 P9 痛点）；关闭时保留现有提示。远程 URL 不依赖文档位置，「另存为」后无需重写引用。远程图片的读取分三条路径：编辑器显示由 `extensions/image.ts` 通过 `fetchRemoteImageData()` 抓取并缓存（带失败降级）；长图 / PDF / Word 由 `useExportActions.ts` 的 `inlineHtmlImages()` 内联；复制到微信 / HTML 导出只把远程 URL 写进 HTML，**不内联**，图片能否显示取决于目标平台是否能访问该 URL（私有桶/CDN 鉴权会失败），需在设置 UI 中提示这一点。
@@ -276,7 +277,7 @@ trait ImageBedProvider: Send + Sync {
 | 风险 | 缓解 |
 | --- | --- |
 | HTTP 图床响应格式碎片化 | `urlJsonPath` 可配置 + 预设模板；错误响应原样截断展示 |
-| S3 兼容厂商差异（path-style、自定义域名、region 为空） | §4.4 内置七种预设（细节已按官方文档核实）；全部显式配置；固定向量 + 有测试环境的厂商真实验证，无环境厂商标注「未实测」 |
+| S3 兼容厂商差异（path-style、自定义域名、region 为空） | §4.4 内置七个 S3 预设（细节已按官方文档核实）；全部显式配置；固定向量 + 有测试环境的厂商真实验证，无环境厂商标注「未实测」 |
 | OSS 新用户（2025-03-20 后开通）内地地域无法用默认外网域名做数据 API | 预设备注与设置 UI 提示：须绑定自定义域名（CNAME）后再用；属厂商策略，应用侧无法绕过 |
 | 企业 SSO / IAM 临时凭据过期导致上传失败 | 配置已支持 `sessionToken` 手填 STS 凭据；自动获取与刷新列为后续 PR，凭据过期时给出明确提示 |
 | 凭据存储安全性 | 凭据统一 AES-256-GCM 加密后存配置文件（机器绑定密钥，同机同用户可解密、跨机不可解密），配置文件不含明文；代码层不打印凭据，错误信息脱敏 |
@@ -292,7 +293,7 @@ trait ImageBedProvider: Send + Sync {
 
 ## 9. 权限与安全
 
-- **本地凭据**：凭据（S3 的 `secretAccessKey`/`sessionToken`、HTTP headers 中的 token）统一存入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service），通过 `keyring` crate 读写；`imagebed-config.json` 中只存非敏感配置，凭据字段以 `keyringAccount` 标识定位钥匙串条目。读取时仅 Rust 侧调用 `keyring` 获取明文，不经过前端 IPC 明文传递。`imagebed-config.json` 写入后仍设 0600（仅含非敏感配置，Windows 依赖用户目录 ACL），钥匙串条目由 OS 管理访问控制。代码层不打印凭据：`imagebed_*` 命令的错误信息只含状态码与截断响应，且需过滤配置中的 header 值；测试必须覆盖「错误信息脱敏」与「配置文件中不含明文凭据」。
+- **本地凭据**：凭据（S3 的 `secretAccessKey`/`sessionToken`、HTTP headers 中的 token）统一用 AES-256-GCM 加密后存 `imagebed-config.json`，密文以 `enc:v1:` 前缀标识，机器绑定密钥由 SHA-256(home_dir + 固定盐) 派生——同机同用户可解密、跨机/跨用户不可解密。写入时 Rust 侧加密并返回剥离版本，前端不接触明文落盘；读取时 Rust 侧解密为内存态，不经过前端 IPC 传递明文。加密失败以明文兜底并提示（`stored=plain`，此时配置文件含明文，需用户知晓风险），解密失败视为该凭据未配置并给出明确错误，其余配置不中断。旧版存系统钥匙串的凭据读取时自动迁移为加密存储并删除钥匙串条目（`keyring` crate 仅用于这次迁移）。代码层不打印凭据：`imagebed_*` 命令的错误信息只含状态码与截断响应，且过滤配置中的 header 值；测试覆盖「错误信息脱敏」与「配置文件中不含明文凭据」。
 - **权限边界**：新增命令均为自定义 Tauri command，无需扩展 `src-tauri/capabilities/*.json` 的插件权限（已核对现有 capabilities 仅登记 event/window/dialog/opener/window-state/clipboard）。不要给前端传递可签署任意请求的长期凭据代理能力；签名只在 Rust 侧完成。
 - **远端权限**：S3 侧重用用户自己的 AK/SK，IAM 策略至少包含 `s3:PutObject` 和 `s3:DeleteObject`（若启用删除）；HTTP 图床用用户签发的 API Token。文档需给出两家代表厂商（AWS、阿里云）的最小权限示例。
 - **SSRF 风险**：`uploadUrl`/`endpoint` 由用户自填，仅允许 http(s) 协议并拒绝指向本机/内网地址（排除 localhost、127.0.0.0/8、10/8、172.16/12、192.168/16、169.254/16），避免被诱导向内网发请求；MinIO 本地地址是例外，需用户显式开启「允许本地端点」开关。
@@ -305,7 +306,7 @@ trait ImageBedProvider: Send + Sync {
 - **单图**：默认上限 10MB，缩放上限 2560px，压缩后典型 200KB–2MB；base64 经 IPC 约为原始字节的 1.33 倍，13MB 字符串量级在 Tauri IPC 可接受，但需在低端机上实测粘贴大图的 UI 阻塞时间。
 - **多图**：逐张串行上传（本期不做并发），10 张 2MB 图片约产生 20–60 秒等待（取决于网络）；UI 必须显示队列进度/失败数，避免用户误以为卡死。进度形态：上传中以 toast 或状态条显示「第 N/共 M 张」，全部结束后失败张汇总为一条警告（具体组件在 PR5 定）；后续可加 2–3 并发。
 - **索引容量**：`imagebed-index.json` 每条记录约 300–500 字节，1 万条约 3–5MB；读写是整文件重写，超过 1 万条时需评估分页/按 provider 分文件，本期通过「只显示最近 1000 条 + 搜索过滤」约束 UI 开销，但索引文件仍全量读写。
-- **远端流量**：对象存储按请求+流量计费，图床场景主要是 PUT 与 GET；需在文档提示公网流量费用（Cloudflare R2 免出向流量费是优势但需绑定域名）；错误重试最多 3 次且带指数退避（1s/2s/4s），避免鉴权错误时风暴。
+- **远端流量**：对象存储按请求+流量计费，图床场景主要是 PUT 与 GET；需在文档提示公网流量费用；错误重试最多 3 次且带指数退避（1s/2s/4s），避免鉴权错误时风暴。
 - **内存**：编辑器已有限制远端图片并发抓取（`extensions/image.ts` 的队列），缓存 TTL 机制复用；图床新插入的远程图片进入同一缓存路径，无需额外实现。
 
 ## 11. 验收总览

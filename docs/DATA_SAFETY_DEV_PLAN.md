@@ -1,8 +1,8 @@
 # 数据安全功能开发规划：备份恢复与版本安全
 
-状态：M1 / M2 / M3 与 S2（T13–T17）已实现并通过自动化验证（2026-12-12），待三平台手工验收  
-日期：2026-12-12  
-适用版本：markdown-ed v2.3.0 基线  
+状态：M1 / M2 / M3 与 S2（T13–T17）已实现并通过自动化验证（2026-12-12），随 v2.4.0 发布  
+日期：2026-12-12（发布状态更新于 2026-12-17）  
+适用版本：markdown-ed v2.4.0 起  
 对齐文档：`docs/ROADMAP.md` P6.5、`docs/ARCHITECTURE.md` §5、`docs/ENGINEERING_STANDARDS.md`
 
 > 实现结果速查：Rust 侧新增 34 个单测，`cargo test` 148 passed / 1 ignored；前端 `vitest` 85 文件 /

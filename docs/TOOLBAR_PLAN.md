@@ -1,6 +1,6 @@
 # 顶部工具栏规划（支持分组 + 可自定义 + 可显隐）
 
-更新时间：2026-12-13（v2.4.0 之后，未发布段）
+更新时间：2026-12-17（已随 v2.4.0 发布；「格式 / 表格」应用菜单与图标统一在 v2.5.1 补齐）
 
 ## 需求确认
 
@@ -194,7 +194,7 @@ src/components/Layout/
 
 - `docs/ROADMAP.md`：P4 新增条目。
 - `docs/ARCHITECTURE.md`：组件结构补 `src/components/Layout/` 工具栏族。
-- `CHANGELOG.md`：未发布段记录本特性。
+- `CHANGELOG.md`：已在 v2.4.0 段记录本特性。
 - `AGENTS.md`：What lives where 补一行工具栏说明。
 
 ## 实施分期

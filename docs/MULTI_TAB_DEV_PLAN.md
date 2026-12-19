@@ -1,6 +1,6 @@
 # 多标签页开发计划（可执行版）
 
-状态：待实施（P0 起按阶段合入）
+状态：已实施并随 v2.4.0 发布（P0–P4 全部完成；手工验收随版本发布完成）
 关系：本文是 `docs/MULTI_TAB_PLAN.md` 的可执行版本，**在架构决策上取代其第 2.2 节**。
 对应路线图：`docs/ROADMAP.md` P7「文档组织 → 多标签页」。
 
@@ -9,7 +9,7 @@
 | 阶段 | 状态 | 落地内容 |
 | --- | --- | --- |
 | P0 状态模型与投影层 | ✅ 2026-12-12 | 新增 `src/stores/tabs.ts`（TabState / actions / 不变量 / snapshot / restore）、`src/stores/__tests__/tabs.spec.ts`（38 例）；`src/stores/file.ts` 改为活动标签投影层；`MarkdownEditor` 挂载时把序列化结果同步为 `baseline`。全量 `test` 697 通过，`lint` / `build` 全绿 |
-| P1 标签栏 + keep-alive | 🟡 代码完成，待手工验收 | 新增 `TabBar.vue`（脏点 / 中键关 / 拖拽排序 / 溢出滚动 / `+` 新建）；`App.vue` 编辑器区改 `v-for` 标签面板 + `visibility/inert` 隐藏，实例存 `Map<tabId, AppEditorExpose>` 并派生 `activeEditorRef`；`MarkdownEditor` 加 `tabId` prop、读写 `tabs`、新增 `flushUpdate/getScrollTop/setScrollTop/setCursorLine`，卸载前 flush；`isSourceMode` 下沉到标签；`useImagePreview` 改标签级视图态；`useAppEditorState` 接受外部 editorRef；`useAppUiState` 移除 `isSourceMode` |
+| P1 标签栏 + keep-alive | ✅ 2026-12-12（随 v2.4.0 发布） | 新增 `TabBar.vue`（脏点 / 中键关 / 拖拽排序 / 溢出滚动 / `+` 新建）；`App.vue` 编辑器区改 `v-for` 标签面板 + `visibility/inert` 隐藏，实例存 `Map<tabId, AppEditorExpose>` 并派生 `activeEditorRef`；`MarkdownEditor` 加 `tabId` prop、读写 `tabs`、新增 `flushUpdate/getScrollTop/setScrollTop/setCursorLine`，卸载前 flush；`isSourceMode` 下沉到标签；`useImagePreview` 改标签级视图态；`useAppEditorState` 接受外部 editorRef；`useAppUiState` 移除 `isSourceMode` |
 | P2 文件生命周期 | ✅ 2026-12-12 | 随 P1 落地：`openDocumentWithPrompt` 同路径去重 / 脏标签不刷新 / 空白标签顶替；`requestCloseTab`（脏标签三按钮确认）、`closeOtherTabs`、`closeAllTabs`（关闭文件夹）、`saveAllTabs`、`saveTab`（按标签防重入）；自动保存扫全量脏标签；`handleWorkspaceChange` 多标签、删除保留缓冲区、外部修改只重载干净标签；窗口关闭按多脏标签确认；启动与拖入多路径全开；`renameEntry` → `tabs.resolvePath`（含目录内标签）、`deleteEntry` → `tabs.dropPath`。补完：**独立图片标签**（`useImagePreview` 改 `createImageTab`、同图去重、超限提示，图片标签不挂载编辑器实例）、**foldedHeadings 路径迁移**（`migratePath`，另存为与重命名都搬） |
 | P3 会话持久化 | ✅ 2026-12-12 | Rust `commands/session.rs`（`read_session` / `write_session` / `clear_session`，`~/.md-writer/sessions/<label>.json`，label 消毒、原子写、损坏 JSON 返回 Null，9 个单测）；`services/tauri/session.ts`（`parseSession` 防御式解析 + 8 个契约测试）；`composables/useTabsSession.ts`（恢复顺序先于启动参数、恢复期禁写、脏标签用快照、缺文件标 `fileDeleted` 并汇总提示、500ms 防抖 + 15s 保底 + 关窗口前 flush，7 个单测）；`useAppWindowSession` 接入 `restoreSession` / `flushSession` |
 | P4 命令 / 菜单 / 文档 | ✅ 2026-12-12 | registry 新增 `file.saveAll`(⌘⌥S) / `file.closeTab`(⌘W) / `file.closeOtherTabs` / `tab.next`(⌘⇧]) / `tab.previous`(⌘⇧[) / `tab.jump1..9`（无默认快捷键）；`WINDOW_TITLEBAR_MENUS` 与原生 `menu.rs` 同步（`⌘W` 语义：只剩一个空白标签时返回 false 让 ⌘W 回退关窗口）；dispatcher 新增分支与 jump 序号解析；`registry.spec.ts` 补唯一性/菜单归属/无 Mod-数字冲突断言；`ARCHITECTURE.md`（Tabs / Session / 标签切换与编辑器实例 / 会话恢复 / 已知限制）、`ROADMAP.md` P7 勾选、中英 README 功能列表 |

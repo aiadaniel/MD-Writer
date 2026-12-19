@@ -1,12 +1,12 @@
 # 后续功能规划（图床完成后的三个方向）
 
-> 状态：HTTP 图床已实施（PicGo-Server / 自定义 HTTP 预设随本功能落地）；本地图标与 i18n 规划中 · 更新：2026-12-17 · 基线版本：v2.5.0
+> 状态：方向一（HTTP 图床 / PicGo）已随 v2.5.1 发布；AWS S3 / 七牛 Kodo 预设同期补齐；本地图标与 i18n 规划中 · 更新：2026-12-17 · 基线版本：v2.5.1
 >
 > 本文覆盖用户点名的三个方向：恢复 HTTP 图床 / PicGo 协议、本地图标功能、i18n 与多语言支持。图床主体已完成（见 `docs/IMAGEBED-PLAN.md` 与 `docs/IMAGEBED-GUIDE.md`），本文只规划后续增量。
 
 ## 0. 当前基线（事实依据）
 
-- 图床：S3 与 HTTP 两类 Provider 并存。HTTP 预设为 PicGo-Server（`127.0.0.1:36677`，fileField=files，result/0）与通用自定义 HTTP；旧 `kind:"http"` 配置读取时由 `ensure_legacy_http_fields()` 保留并迁移（平铺字段迁入嵌套 http 对象，缺省字段由 `#[serde(default)]` 补齐），不再剔除。配置版本升到 2。
+- 图床：S3 与 HTTP 两类 Provider 并存，共 9 个预设（7 个 S3：AWS S3 / 阿里云 OSS / 腾讯云 COS / 华为 OBS / 七牛 Kodo / MinIO / 通用 S3；2 个 HTTP：PicGo-Server / 自定义 HTTP）。HTTP 预设为 PicGo-Server（`127.0.0.1:36677`，fileField=files，result/0）与通用自定义 HTTP；旧 `kind:"http"` 配置读取时由 `ensure_legacy_http_fields()` 保留并迁移（平铺字段迁入嵌套 http 对象，缺省字段由 `#[serde(default)]` 补齐），不再剔除。配置版本升到 2。
 - 依赖：`reqwest 0.12` 已启用 `multipart`（`src-tauri/Cargo.toml:30`）；图床客户端统一 `no_proxy()`（本地端点不走系统代理）+ 禁止重定向（SSRF 防护）。
 - 图标：`src/commands/command-icons.ts` 的 `COMMAND_SVG_ICONS` 内联 50+ SVG，`src/components/CommandIcon.vue` 解析 `svg:<key>`，命令与工具栏图标均写死在 `src/commands/registry.ts`；没有图标库管理、搜索或用户覆盖能力。最近改动把命令图标统一为 SVG，仅 `view.focusMode` 残留 emoji。
 - i18n：应用无 vue-i18n、无语言切换；多语言只有 README（中/英/日/韩）。`src` 约 5084 行含中文（176 个组件文件），`src-tauri/src` 约 1454 行中文（菜单 `menu.rs` 134 行、命令错误文案分散）；只有 `toLocaleDateString('zh-CN')` 两处 locale 相关调用。
@@ -49,7 +49,7 @@
 
 **P1：图标选择器与逐命令覆盖**
 
-- 命令面板/设置中提供「更换图标」入口：按命令搜索图标（内置 + 用户），选中后写入 `src/stores/settings.ts` 的 `commandIconOverrides: Record<commandId, string>`（纳入现有 `CURRENT_CONFIG_VERSION` 增量迁移，从 12 升到 13）。
+- 命令面板/设置中提供「更换图标」入口：按命令搜索图标（内置 + 用户），选中后写入 `src/stores/settings.ts` 的 `commandIconOverrides: Record<commandId, string>`（纳入现有 `CURRENT_CONFIG_VERSION` 增量迁移，当前为 17）。
 - `registry.ts` 里的 `icon` 保持默认值；渲染时按 `overrides[command.id] ?? command.icon` 解析，工具栏、菜单、斜杠菜单自动生效。
 - 重置为默认图标按钮；图标主题随主题切换（SVG 使用 `currentColor` 时可自动适配，导入时提示）。
 
@@ -137,14 +137,14 @@
 | SVG 仍在默认白名单、无 magic number 校验 | 与本地图标功能的 SVG 净化目标冲突 | 两处共用一套 SVG 净化/校验逻辑 |
 | 未实现条件 PUT（412）/后缀重试/指数退避 | 同名覆盖风险、失败风暴 | HTTP 恢复前先补 412 语义，避免自定义服务覆盖语义不一致 |
 | 索引无显示上限、无分页 | `ImageManagerView.vue:51` 的 `filteredRecords` 全量渲染，每张卡片还可能触发 `fetchImageForDisplay` 缩略图抓取（私有桶签名 GET），记录上千条时 DOM 与网络都会卡顿 | 采用「分页 + 缩略图懒加载」：每页 50 条，`v-for` 只渲染当前页；缩略图使用 `loading="lazy"` 且只对进入视口的卡片调用 `resolveThumbSrc`；翻页时重置已解析缩略图缓存。详见新增的「方向四」 |
-| `roadmap.md:385` 仍写「HTTP 图床」但实现已移除 | 文档与实现不一致 | 立即修正为当前事实（S3 兼容预设，HTTP 图床已移除），恢复 HTTP 时再改回；详见「方向四」 |
+| `roadmap.md` 图床条目未反映新增预设 | 文档与实现不一致（HTTP 已恢复、预设增至 9 个） | 已随 v2.5.1 更新 P9 条目为 9 个预设与 HTTP 恢复；此项已闭环 |
 
 ## 6. 优先级与建议顺序
 
 1. **先做 §4 的低垂果实**：图片管理分页（1 天）、roadmap 文案修正（10 分钟）、SVG 净化逻辑抽取（0.5–1 天）。
 2. **本地图标 P0+P1**：约 4–5 天，贴近用户日常使用，安全边界清晰，且 SVG 净化可复用给图床。
-3. **HTTP 图床恢复**：约 3–5 天，建议与 DNS 级 SSRF 修复、错误脱敏打包。
-4. **i18n I1–I4**：约 12–17 天，工作量最大，建议作为独立大版本目标；日韩翻译独立排期。
-5. **AWS S3 / R2 预设恢复**：0.5 天内可完成，可搭车任意版本。
+3. **i18n I1–I4**：约 12–17 天，工作量最大，建议作为独立大版本目标；日韩翻译独立排期。
 
-三个方向互不阻塞，可按上述顺序串行，也可由不同开发者并行（i18n 的文件面最大，建议独占一个 PR 序列避免冲突）。
+~~HTTP 图床恢复~~（已随 v2.5.1 完成，含 PicGo-Server / 自定义 HTTP 与旧配置迁移）、~~AWS S3 / 七牛 Kodo 预设补齐~~（已随 v2.5.1 完成）从待办中移除。Cloudflare R2 决定不恢复——它是标准 S3 协议，用「通用 S3」手动填写即可。
+
+剩余方向互不阻塞，可按顺序串行，也可由不同开发者并行（i18n 的文件面最大，建议独占一个 PR 序列避免冲突）。

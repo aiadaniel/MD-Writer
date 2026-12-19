@@ -32,19 +32,23 @@
 
 ## Overview
 
-**MD Writer** is a cross-platform, local-first Markdown editor. It combines Tauri 2's native desktop boundaries, a Rust domain core, and a TipTap WYSIWYG editor to deliver a stable, fast, and extensible writing experience. All documents, images, and workspaces stay on your machine by default; when AI is enabled, only the necessary conversation context is sent to the model endpoint you configure.
+**MD Writer** is a cross-platform, AI-capable, local-first Markdown editor. It combines Tauri 2's native desktop boundaries, a Rust domain core, and a TipTap WYSIWYG editor to deliver a stable, fast, and extensible writing experience. All documents, images, and workspaces stay on your machine by default; when AI is enabled, only the necessary conversation context is sent to the model endpoint you configure.
 
-> Current version: **1.2.0**
+> Current version: **2.5.1**
 
 ## Features
 
 - **WYSIWYG editing**: powered by TipTap / ProseMirror, with editable rendered blocks for code, tables, math, Mermaid diagrams, callouts, and more — no constant switching between source and preview.
 - **Local-first**: documents, images, and workspaces stay on your machine. Pasted or dropped images are saved into a `.images/` folder next to the document and referenced by relative path.
+- **Image bed (optional)**: configure an image host in Settings and pasted or dropped images are uploaded directly, inserting a public URL — no need to save the document first. Nine built-in presets: seven S3-compatible (AWS S3, Aliyun OSS, Tencent COS, Huawei OBS, Qiniu Kodo, MinIO, generic S3) and two HTTP (PicGo-Server, custom HTTP endpoint). Credentials are encrypted with AES-256-GCM into the config file (key derived from the local user directory); the config contains no plaintext. Format validation, compression/resizing, duplicate-name handling, and an image manager are included. Only http(s) endpoints are allowed, local/private addresses are blocked by default, and redirects are not followed; local MinIO / PicGo-Server require explicitly enabling "allow local endpoints".
 - **Pre-save snapshots (document history)**: every save first copies the previous on-disk content into a hidden `.md-writer-history/` folder next to the document, so a bad edit can be rolled back. "File → Version History…" lists snapshots newest-first with preview, save-as-copy, and overwrite-current-document restore; retention is configurable by count (default 30) and days (default 7). Snapshots keep raw bytes, so GB18030 or BOM-encoded files restore with their original encoding.
 - **Source / editor dual mode**: switching modes preserves the cursor line, and the editor shows source line numbers for precise verification.
 - **Tabs**: switch documents from the tab bar with drag-to-reorder, middle-click close, an unsaved marker, and Save All. Each tab keeps its own undo history, cursor, and scroll position, and reopened sessions are restored on restart (including unsaved content).
+- **Cross-file full-text search**: literal / regex / whole-word matching across the workspace, with unsaved buffers taking priority over disk content; results are grouped by file with line/column jumping.
+- **Customizable toolbar & application menus**: a configurable top toolbar (drag-to-reorder, show/hide, small/large icons, import/export layout) plus dedicated Format and Table application menus on every platform.
+- **Table cell merge / split & column widths**: merge a rectangular selection into colspan/rowspan, stored in an HTML comment so standard GFM stays untouched in other editors; column widths are draggable and round-trip safe.
 - **Desktop-native experience**: multi-window editing, persisted window state, native menus, and system printing.
-- **Export**: WeChat-formatted and HTML export — the frontend renders export-ready content while the native layer handles printing and file writes.
+- **Export**: WeChat-formatted, HTML, Word (.docx), long-image (PNG), and PDF export. Long image and PDF share one HTML→Canvas pipeline (PDF is sliced into A4 pages with bookmarks and TOC link annotations, image-based with non-selectable text), without relying on system printing; Word OOXML is assembled directly in the frontend.
 - **AI assistant (off by default)**: the bottom-right AI Dock supports streaming Markdown replies, stopping generation, follow-up questions, and iterative sessions. AI output is presented as a suggestion and is inserted into the document only after confirmation.
 - **AI writing commands**: run summarize, outline, translate selection, explain selection, and polish / expand / rewrite selection from the command palette or the selection toolbar. Only the necessary selection or current-document context is sent.
 - **Session history and references**: sessions are grouped by folder and document, with per-turn references, selected-text snippets, and token usage. Long references are collapsed by length, thinking blocks can be expanded, and multiple references remain traceable.
