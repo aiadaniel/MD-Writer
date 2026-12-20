@@ -201,6 +201,18 @@
 }
 
 /*
+ * Pending code fence（输入 ``` / ~~~ + 空格时尚未转成 codeBlock 的段落）。
+ * 与 heading/list 同一套视觉语言：字面前缀淡化显示，不用 transparent /
+ * font-size: 0，避免影响光标与 IME 预编辑文本。
+ */
+.tiptap-editor .mk-pending-code-fence-prefix {
+  color: var(--muted-color);
+  opacity: 0.45;
+  font-size: 0.6em;
+  font-weight: normal;
+}
+
+/*
  * Pending definition list（`术语` 之后的 `: 定义` 尚未转成 dl > dt + dd）。
  * 与 heading/list 同一套视觉语言：术语段加粗、定义段缩进、字面前缀淡化。
  * 不用 transparent / font-size: 0，避免影响光标与 IME 预编辑文本。

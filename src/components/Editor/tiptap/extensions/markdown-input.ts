@@ -25,6 +25,12 @@
  *      必须向上配最近的术语段落，故用 replaceWith 重建三个节点而非单独 wrap。
  *
  *   5. 块级 —— 数学块（$$）、Mermaid（```mermaid）的 input rules。
+ *
+ *   6. 代码块围栏（pending code fence）—— 输入 ``` / ~~~ + 空格或回车时，
+ *      段落先保留字面前缀（同 heading/list 的 IME 安全策略），输入稳定后
+ *      把 prefix 删掉并 setBlockType 成 codeBlock，语言标识写入 language attr。
+ *      转换必须走这里而非 CodeBlockLowlight 自带 input rule：后者只有
+ *      handleTextInput 一条路径，compositionend 上屏的围栏永远不会触发。
  */
 import { Extension, InputRule } from '@tiptap/vue-3';
 import { inputRegex as highlightInputRegex } from '@tiptap/extension-highlight';
@@ -65,8 +71,7 @@ type PendingHeading = {
 };
 
 type Matcher =
-  | RegExp
-  | ((text: string) => { index: number; text: string; replaceWith?: string } | null);
+  RegExp | ((text: string) => { index: number; text: string; replaceWith?: string } | null);
 
 type InlineMarkCandidate = {
   name: string;
@@ -129,6 +134,22 @@ export const MarkdownInput = Extension.create({
     return [mathBlockInputRule(), mermaidInputRule()];
   },
 
+  addKeyboardShortcuts() {
+    return {
+      // ```lang + Enter：吃掉回车并把当前段落切成 codeBlock。
+      // 放在 keymap 里（而不是只靠 appendTransaction），保证光标留在新建的
+      // 代码块内、且不会多出一个空段落。
+      Enter: ({ editor }) => {
+        const { composing } = markdownInputPluginKey.getState(editor.state) ?? {};
+        if (composing) return false;
+        const tr = convertCodeFenceOnEnter(editor.state.tr, editor.state);
+        if (!tr) return false;
+        editor.view.dispatch(tr.scrollIntoView());
+        return true;
+      },
+    };
+  },
+
   addProseMirrorPlugins() {
     return [markdownInputPlugin()];
   },
@@ -149,9 +170,7 @@ function markdownInputPlugin(): Plugin<MarkdownInputState> {
         return { composing: false, forceCheck: false, suppressUntil: 0 };
       },
       apply(tr, value) {
-        const meta = tr.getMeta(markdownInputPluginKey) as
-          | Partial<MarkdownInputState>
-          | undefined;
+        const meta = tr.getMeta(markdownInputPluginKey) as Partial<MarkdownInputState> | undefined;
         if (!meta) {
           return { ...value, forceCheck: false };
         }
@@ -250,6 +269,7 @@ function markdownInputPlugin(): Plugin<MarkdownInputState> {
       decorations(state) {
         return buildPendingHeadingDecorations(state.doc)
           .add(state.doc, buildPendingListDecorations(state.doc))
+          .add(state.doc, buildPendingCodeFenceDecorations(state.doc))
           .add(state.doc, buildPendingDeflistDecorations(state.doc))
           .add(state.doc, buildPendingFootnoteDecorations(state.doc))
           .add(state.doc, buildPendingAbbreviationDecorations(state.doc));
@@ -270,25 +290,31 @@ function markdownInputPlugin(): Plugin<MarkdownInputState> {
         if (revert) return revert;
       }
 
-      // 1.5 pending list → 真列表：`1. ` / `- ` 前缀后已有内容且输入稳定时转换。
+      // 1.5 pending code fence → codeBlock：``` / ~~~ + 空格/回车后立即转换；
+      //     IME 期间被 composing / suppressUntil 挡住，由 compositionend 的
+      //     forceCheck 兜底，保证上屏的围栏整段落在代码块外。
+      const codeFence = convertPendingCodeFence(newState.tr, newState.doc);
+      if (codeFence) return codeFence;
+
+      // 1.6 pending list → 真列表：`1. ` / `- ` 前缀后已有内容且输入稳定时转换。
       //     非 IME 走 docChanged 即时；IME 期间被 composing / suppressUntil 挡住，
       //     由 compositionend 的 forceCheck 兜底，保证上屏中文全部落在同一个列表项里。
       const list = convertPendingList(newState.tr, newState.doc);
       if (list) return list;
 
-      // 1.6 pending definition list → dl > dt + dd：同为「前缀后有内容即转」，
+      // 1.7 pending definition list → dl > dt + dd：同为「前缀后有内容即转」，
       //     IME 期间被 composing / suppressUntil 挡住，由 compositionend 的
       //     forceCheck 兜底。pending 期间只有普通 paragraph，不存在空 dt/dd
       //     承载 composition，从根本上规避 readDOMChange 错位。
       const deflist = convertPendingDefinitionList(newState.tr, newState.doc);
       if (deflist) return deflist;
 
-      // 1.7 pending footnote → footnoteBlock：段落先保留 `[^label]: ` 字面前缀，
+      // 1.8 pending footnote → footnoteBlock：段落先保留 `[^label]: ` 字面前缀，
       //     内容直接在段落里打（IME 安全），前缀后有内容且输入稳定时整体转换。
       const footnote = convertPendingFootnote(newState.tr, newState.doc);
       if (footnote) return footnote;
 
-      // 1.8 pending abbreviation → abbreviationBlock：同 1.7，`*[标签]: ` 前缀后
+      // 1.9 pending abbreviation → abbreviationBlock：同 1.8，`*[标签]: ` 前缀后
       //     有内容即整体转换；IME 期间被 composing / suppressUntil 挡住。
       const abbreviation = convertPendingAbbreviation(newState.tr, newState.doc);
       if (abbreviation) return abbreviation;
@@ -398,10 +424,7 @@ function findPendingInlineMark(state: EditorState): InlineMatch | null {
   return null;
 }
 
-export function convertPendingInlineMarks(
-  tr: Transaction,
-  state: EditorState,
-): Transaction | null {
+export function convertPendingInlineMarks(tr: Transaction, state: EditorState): Transaction | null {
   const { selection } = state;
   const { $cursor } = selection as TextSelection;
   if (!$cursor) return null;
@@ -469,6 +492,120 @@ export function convertPendingLink(tr: Transaction, state: EditorState): Transac
   return tr.steps.length ? tr : null;
 }
 
+// ── 代码块围栏（pending code fence）──────────────────────────────
+//
+// 输入 ``` / ~~~ + 空格或回车时，段落保留字面前缀（pending），输入稳定后删掉
+// 前缀并 setBlockType 为 codeBlock。与 heading/list 同一套 IME 防御：
+// composition 期间绝不转成空 codeBlock，避免 readDOMChange 把代码内容丢到块外。
+// 语言标识（```js）写入 language attr，与序列化器输出 ```js 保持一致。
+
+type PendingCodeFence = {
+  paragraphPos: number;
+  prefixLength: number;
+  language: string | null;
+  /** IME 上屏路径：围栏文本已经存在于文档中，转换时要删掉。 */
+  deletePrefix: boolean;
+};
+
+// 只认行首的纯围栏（允许前置空白），语言标识限字母/数字/+-_（lowlight 的常见 id）。
+// 末尾的 [ \t] 或 \n 表示用户敲了空格或回车；前缀后不能有其他内容。
+const codeFenceRegex = /^([ \t]*)(`{3,}|~{3,})([a-zA-Z0-9+#_-]*)[ \t]?\n?$/;
+/** 回车触发时，段落里只有裸围栏（分隔符由 Enter 提供，不落在文本里）。 */
+const bareCodeFenceRegex = /^([ \t]*)(`{3,}|~{3,})([a-zA-Z0-9+#_-]*)$/;
+
+function matchCodeFence(text: string, bare: boolean) {
+  const match = (bare ? bareCodeFenceRegex : codeFenceRegex).exec(text);
+  if (!match?.[2]) return null;
+  // 空格路径必须等分隔符真正敲进来才转换，否则刚打完 ``` 就会被切成空代码块，
+  // 随后敲的空格会留在代码块里（变成 ```\n \n```）。
+  if (!bare && !/[ \t\n]$/.test(match[0])) return null;
+  return match;
+}
+
+function findPendingCodeFence(doc: PMNode): PendingCodeFence | null {
+  if (!doc.type.schema.nodes.codeBlock) return null;
+
+  let pending: PendingCodeFence | null = null;
+  doc.descendants((node, pos) => {
+    if (pending || node.type.name !== 'paragraph') return true;
+    const match = matchCodeFence(node.textContent, false);
+    if (!match) return false;
+
+    // 围栏与语言必须是刚输入的纯文本，不能带 mark（避免误伤行内代码等）。
+    if (node.childCount !== 1 || !node.firstChild?.isText) return false;
+
+    // ```mermaid 由专门的 input rule 处理。
+    if (match[3]?.toLowerCase() === 'mermaid') return false;
+
+    pending = {
+      paragraphPos: pos,
+      prefixLength: match[0].length,
+      language: match[3] || null,
+      deletePrefix: true,
+    };
+    return false;
+  });
+  return pending;
+}
+
+/** 删除残留的围栏文本（如有），再把该段落切成 codeBlock。 */
+function applyCodeFence(tr: Transaction, doc: PMNode, pos: number, pending: PendingCodeFence) {
+  const codeBlockType = doc.type.schema.nodes.codeBlock;
+  const contentPos = pos + 1;
+  if (pending.deletePrefix && pending.prefixLength > 0) {
+    tr.delete(contentPos, contentPos + pending.prefixLength);
+  }
+  tr.setBlockType(contentPos, contentPos, codeBlockType, { language: pending.language });
+  tr.setSelection(TextSelection.near(tr.doc.resolve(pos)));
+}
+
+/**
+ * 把 pending 的 ` ```lang ` 段落转成 codeBlock。
+ * 导出供单测直接驱动；运行时只经 appendTransaction 调用（外层已有 composing /
+ * suppressUntil 闸门与 compositionend 的 forceCheck 兜底）。
+ */
+export function convertPendingCodeFence(tr: Transaction, doc: PMNode): Transaction | null {
+  const pending = findPendingCodeFence(doc);
+  if (!pending) return null;
+  applyCodeFence(tr, doc, pending.paragraphPos, pending);
+  return tr.docChanged ? tr : null;
+}
+
+/** Enter 键路径：光标段落裸围栏时直接转换并吃掉回车，不生成多余空段落。 */
+export function convertCodeFenceOnEnter(tr: Transaction, state: EditorState): Transaction | null {
+  const { $cursor } = state.selection as TextSelection;
+  if (!$cursor || $cursor.parent.type.name !== 'paragraph') return null;
+  if ($cursor.parent.childCount !== 1 || !$cursor.parent.firstChild?.isText) return null;
+
+  const match = matchCodeFence($cursor.parent.textContent, true);
+  if (!match || match[3]?.toLowerCase() === 'mermaid') return null;
+
+  const pending: PendingCodeFence = {
+    paragraphPos: $cursor.before(),
+    prefixLength: match[0].length,
+    language: match[3] || null,
+    deletePrefix: true,
+  };
+  applyCodeFence(tr, state.doc, pending.paragraphPos, pending);
+  return tr.docChanged ? tr : null;
+}
+
+function buildPendingCodeFenceDecorations(doc: PMNode): Decoration[] {
+  const decorations: Decoration[] = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name !== 'paragraph') return true;
+    const match = matchCodeFence(node.textContent, false);
+    if (!match) return false;
+    decorations.push(
+      Decoration.inline(pos + 1, pos + 1 + match[0].length, {
+        class: 'mk-pending-code-fence-prefix',
+      }),
+    );
+    return false;
+  });
+  return decorations;
+}
+
 // ── 标题（pending heading）转换 ────────────────────────────────
 
 function findPendingHeading(doc: PMNode): PendingHeading | null {
@@ -529,10 +666,7 @@ export function convertPendingHeading(
   if (!headingType) return null;
 
   const pending = findPendingHeading(doc);
-  if (
-    !pending ||
-    !HEADING_LEVELS.includes(pending.level as (typeof HEADING_LEVELS)[number])
-  ) {
+  if (!pending || !HEADING_LEVELS.includes(pending.level as (typeof HEADING_LEVELS)[number])) {
     return null;
   }
 
@@ -733,10 +867,7 @@ function findPendingDefinitionList(doc: PMNode): PendingDefinitionList | null {
  * 导出供单测直接驱动；运行时只经 appendTransaction 调用（其外层已有
  * composing / suppressUntil 闸门与 compositionend 的 forceCheck 兜底）。
  */
-export function convertPendingDefinitionList(
-  tr: Transaction,
-  doc: PMNode,
-): Transaction | null {
+export function convertPendingDefinitionList(tr: Transaction, doc: PMNode): Transaction | null {
   const pending = findPendingDefinitionList(doc);
   if (!pending) return null;
 
@@ -989,10 +1120,9 @@ export function convertPendingAbbreviation(tr: Transaction, doc: PMNode): Transa
     const content = para.content.cut(pending.contentOffset);
     if (content.size === 0) break;
 
-    const block = abbreviationBlock.create(
-      { label: pending.label },
-      [paragraph.create(null, content)],
-    );
+    const block = abbreviationBlock.create({ label: pending.label }, [
+      paragraph.create(null, content),
+    ]);
     tr.replaceWith(pending.blockPos, pending.blockPos + para.nodeSize, block);
     result = tr;
 

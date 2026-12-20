@@ -137,6 +137,13 @@ function updateCodeBlockLanguage(
 }
 
 export const CustomCodeBlock = CodeBlockLowlight.extend({
+  addInputRules() {
+    // 围栏（``` / ~~~ + 空格或回车）的即时转换统一由 markdown-input 引擎负责。
+    // CodeBlockLowlight 自带 input rule 只挂在 handleTextInput / Enter 上，
+    // 中文 IME 一次上屏的围栏不会经过它——这正是标题/列表曾经踩过的坑。
+    return [];
+  },
+
   addAttributes() {
     const parent = this.parent?.() ?? {};
 
