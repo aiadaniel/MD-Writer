@@ -104,11 +104,16 @@ export function detectEmptyCellFirstChar(
   // index(d) = 深度 d 的祖先中位于光标之前的子节点数；对 d < depth
   // 而言恰好就是「包含光标的子节点」的索引，因此从 doc 往下走
   // index(0)..index(depth-1) 即得到光标所在段落。
+  //
+  // 必须用 maybeChild 而不是 child：oldDoc 与 newDoc 的结构未必一致
+  // （打开文件时的整篇替换、表格行列变化等），同一条路径在 oldDoc 里可能
+  // 根本不存在——child() 会抛 `RangeError: Index N out of range`，
+  // 把这次事务（乃至整篇替换）打断，表现为「打开文档整篇空白」。
   const idxs: number[] = [];
   for (let d = 0; d < $pos.depth; d++) idxs.push($pos.index(d));
   let node: PMNode | null = oldDoc;
   for (const idx of idxs) {
-    node = node.child(idx);
+    node = node.maybeChild(idx);
     if (!node) return false;
   }
   return node.type.name === para.type.name && node.content.size === 0;
