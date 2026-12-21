@@ -176,6 +176,33 @@ describe('detectEmptyCellFirstChar 判定分支', () => {
     const newDoc = view.state.doc;
     expect(detectEmptyCellFirstChar(oldDoc, newDoc, view.state.selection.from)).toBe(false);
   });
+  it('oldDoc 与 newDoc 结构不一致（整篇替换）时返回 false，不抛 RangeError', () => {
+    const ed = mountEditor();
+    const newDoc = ed.state.doc;
+
+    // 打开文件时的「整篇替换」：oldDoc 几乎是空的，newDoc 是完整表格，
+    // 同一条路径在 oldDoc 里不存在——按路径取子节点必须用 maybeChild，
+    // 否则 child() 会抛 `RangeError: Index N out of range`，把打开动作打断。
+    const emptyDoc = ed.state.schema.nodes.doc.create(null, [
+      ed.state.schema.nodes.paragraph.create(),
+    ]);
+
+    // 光标落在表头单元格「A」的段落末尾。
+    let headerPos = -1;
+    newDoc.descendants((node, pos) => {
+      if (headerPos >= 0) return false;
+      if (node.type.name === 'tableHeader' && node.textContent === 'A') {
+        headerPos = pos + 2;
+        return false;
+      }
+      return true;
+    });
+    expect(headerPos).toBeGreaterThan(0);
+    const from = headerPos + 1;
+
+    expect(() => detectEmptyCellFirstChar(emptyDoc, newDoc, from)).not.toThrow();
+    expect(detectEmptyCellFirstChar(emptyDoc, newDoc, from)).toBe(false);
+  });
 });
 
 describe('isEmptyCellParagraph 判定', () => {

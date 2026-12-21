@@ -99,6 +99,60 @@ const inlineMarkCandidates: InlineMarkCandidate[] = [
   { name: 'subscript', finder: /~([^~]+)~$/ },
 ];
 
+// ── pending 候选 ──────────────────────────────────────────────
+//
+// pending 语法（`# `、`1. `、`: `、`[^1]: `、`*[标签]: `、``` `）只可能出现在
+// **用户正在编辑的顶层段落**里：输入标记后段落先保留字面前缀，输入稳定后才转成
+// 真实节点（见文件头「五类转换」）。
+//
+// 早前这里是「扫全文档、任意深度的段落」。已解析好的正文同样可能以标记开头，
+// 最典型的是目录里的 `[1. 标题](#ep1)`（链接文本以「1. 」开头，段落的
+// textContent 同样以「1. 」开头）。把这样的正文当 pending 再包一层 listItem，
+// 会打出非法内容：
+//
+//   TransformError: Invalid content for node listItem
+//
+// 该异常从 appendTransaction 冒泡后，整篇替换事务被打回，编辑器保持空白：
+// 打开文件表现为「文档整篇空白」，编辑时表现为「这次输入被吞掉」。
+//
+// 因此 pending 候选必须同时满足两条：
+//
+//   1. **顶层段落**：包 listItem 只有在顶层才合法（列表项 / 表格单元格里包是
+//      非法内容，会直接抛 TransformError）；嵌套段落早已被解析器处理过，再改写
+//      它们等于破坏正文。
+//   2. **前缀是字面文本**：段落的第一个子节点必须是纯文本、且以该前缀开头。
+//      目录里的 `[1. 标题](#ep1)` 首个子节点是 link，段落以「1. 」开头只是
+//      链接文本的巧合，不是列表标记。
+//
+// 定义列表 / 脚注 / 缩写本来就在顶层块之间配对（见各自的 findPending*），
+// 它们的标记（`: `、`[^label]: `、`*[标签]: `）不会被链接文本伪装成。
+type TopLevelBlock = { node: PMNode; pos: number };
+
+/** 收集顶层块（doc 的直接子节点）及其绝对位置。 */
+function topLevelBlocks(doc: PMNode): TopLevelBlock[] {
+  const blocks: TopLevelBlock[] = [];
+  doc.forEach((node, pos) => blocks.push({ node, pos }));
+  return blocks;
+}
+
+/** 顶层段落——pending 候选只能落在这些段落上。 */
+function topLevelParagraphs(doc: PMNode): TopLevelBlock[] {
+  return topLevelBlocks(doc).filter((b) => b.node.type.name === 'paragraph');
+}
+
+/**
+ * 段落开头是否是**字面文本**前缀。
+ *
+ * 段落的 textContent 会把链接文本也算进去：目录里的 `[1. 标题](#ep1)` 的
+ * textContent 以「1. 」开头，但那不是列表标记——段落第一个子节点是 link，
+ * 根本不是文本。用首个子节点判定可把两者分开。
+ */
+function startsWithLiteralPrefix(paragraph: PMNode, prefix: string): boolean {
+  const first = paragraph.firstChild;
+  if (!first?.isText) return false;
+  return (first.text ?? '').startsWith(prefix);
+}
+
 // ── 块级 input rules（数学块、Mermaid）──────────────────────────
 
 /** 输入 $$ 并换行时，创建数学公式块 */
@@ -284,74 +338,99 @@ function markdownInputPlugin(): Plugin<MarkdownInputState> {
       const docChanged = transactions.some((tr) => tr.docChanged);
       if (!docChanged && !pluginState?.forceCheck) return null;
 
-      // 1. 空 heading 被删空 → 退回 pending heading（恢复 `# ` 前缀）。
-      if (docChanged) {
-        const revert = revertEmptyHeading(newState.tr, newState.doc);
-        if (revert) return revert;
+      // pending 转换只是「锦上添花」的结构改写：任何一步失败都只应放弃本次转换，
+      // 绝不能让异常冒泡打回用户的事务——appendTransaction 抛出的异常会让整个
+      // 事务被丢弃（打开文件时整篇替换失败 → 文档整篇空白）。
+      try {
+        return runPendingConversions(transactions, oldState, newState, pluginState);
+      } catch (error) {
+        console.error('[markdownInput] pending 转换失败，已放弃本次转换', error);
+        return null;
       }
-
-      // 1.5 pending code fence → codeBlock：``` / ~~~ + 空格/回车后立即转换；
-      //     IME 期间被 composing / suppressUntil 挡住，由 compositionend 的
-      //     forceCheck 兜底，保证上屏的围栏整段落在代码块外。
-      const codeFence = convertPendingCodeFence(newState.tr, newState.doc);
-      if (codeFence) return codeFence;
-
-      // 1.6 pending list → 真列表：`1. ` / `- ` 前缀后已有内容且输入稳定时转换。
-      //     非 IME 走 docChanged 即时；IME 期间被 composing / suppressUntil 挡住，
-      //     由 compositionend 的 forceCheck 兜底，保证上屏中文全部落在同一个列表项里。
-      const list = convertPendingList(newState.tr, newState.doc);
-      if (list) return list;
-
-      // 1.7 pending definition list → dl > dt + dd：同为「前缀后有内容即转」，
-      //     IME 期间被 composing / suppressUntil 挡住，由 compositionend 的
-      //     forceCheck 兜底。pending 期间只有普通 paragraph，不存在空 dt/dd
-      //     承载 composition，从根本上规避 readDOMChange 错位。
-      const deflist = convertPendingDefinitionList(newState.tr, newState.doc);
-      if (deflist) return deflist;
-
-      // 1.8 pending footnote → footnoteBlock：段落先保留 `[^label]: ` 字面前缀，
-      //     内容直接在段落里打（IME 安全），前缀后有内容且输入稳定时整体转换。
-      const footnote = convertPendingFootnote(newState.tr, newState.doc);
-      if (footnote) return footnote;
-
-      // 1.9 pending abbreviation → abbreviationBlock：同 1.8，`*[标签]: ` 前缀后
-      //     有内容即整体转换；IME 期间被 composing / suppressUntil 挡住。
-      const abbreviation = convertPendingAbbreviation(newState.tr, newState.doc);
-      if (abbreviation) return abbreviation;
-
-      // 2. pending heading → 真正 heading：仅在 settle 之后（forceCheck）转换，
-      //    避免连续输入时频繁转换、以及空 heading 上的 IME 错位。
-      if (pluginState?.forceCheck) {
-        const heading = convertPendingHeading(
-          newState.tr,
-          newState.doc,
-          newState.schema.nodes.heading,
-        );
-        if (heading) return heading;
-      }
-
-      // 3. 行内标记：非 composition 文档变更即转换（即时），forceCheck 收尾兜底。
-      const marks = convertPendingInlineMarks(newState.tr, newState);
-      if (marks) return marks;
-
-      // 4. 链接直输 [文字](url)：带 href attr，单独处理（同一兜底路径，覆盖 IME）。
-      const link = convertPendingLink(newState.tr, newState);
-      if (link) return link;
-
-      // 5. 缩写引用实时 mark 化：解析链路只在打开/粘贴时包 abbr mark，打字期间
-      //    不生效，用户会以为引用没生效。这里在「非 composition 的文档变更」
-      //    以及 compositionend 的 forceCheck 收尾时，按当前定义把正文整词补上 /
-      //    摘掉 abbr mark（与解析链路共用 findAbbrSpans 的边界规则）。
-      //    排在所有结构转换之后：前面刚把 `*[标签]: 全称` 转成定义块，
-      //    这一步就能立刻用上新的定义。
-      if (newState.schema.marks.abbr) {
-        const abbr = applyAbbrMarks(transactions, oldState, newState, newState.schema.marks.abbr);
-        if (abbr) return abbr;
-      }
-
-      return null;
     },
   });
+}
+
+/**
+ * 按固定顺序跑一遍 pending 转换，返回第一个生效的事务。
+ *
+ * 顺序有讲究：代码围栏 → 列表 → 定义列表 → 脚注 → 缩写 → 标题 → 行内标记 →
+ * 链接 → 缩写 mark 化。定义列表要在脚注/缩写之前（`: ` 前缀更窄，先被认领），
+ * 标题要等 forceCheck（避免连续输入时频繁转换），缩写 mark 化要排在最后
+ * （前面刚把 `*[标签]: 全称` 转成定义块，这一步才能立刻用上新的定义）。
+ */
+function runPendingConversions(
+  transactions: readonly Transaction[],
+  oldState: EditorState,
+  newState: EditorState,
+  pluginState: MarkdownInputState | undefined,
+): Transaction | null {
+  const docChanged = transactions.some((tr) => tr.docChanged);
+
+  // 1. 空 heading 被删空 → 退回 pending heading（恢复 `# ` 前缀）。
+  if (docChanged) {
+    const revert = revertEmptyHeading(newState.tr, newState.doc);
+    if (revert) return revert;
+  }
+
+  // 1.5 pending code fence → codeBlock：``` / ~~~ + 空格/回车后立即转换；
+  //     IME 期间被 composing / suppressUntil 挡住，由 compositionend 的
+  //     forceCheck 兜底，保证上屏的围栏整段落在代码块外。
+  const codeFence = convertPendingCodeFence(newState.tr, newState.doc);
+  if (codeFence) return codeFence;
+
+  // 1.6 pending list → 真列表：`1. ` / `- ` 前缀后已有内容且输入稳定时转换。
+  //     非 IME 走 docChanged 即时；IME 期间被 composing / suppressUntil 挡住，
+  //     由 compositionend 的 forceCheck 兜底，保证上屏中文全部落在同一个列表项里。
+  const list = convertPendingList(newState.tr, newState.doc);
+  if (list) return list;
+
+  // 1.7 pending definition list → dl > dt + dd：同为「前缀后有内容即转」，
+  //     IME 期间被 composing / suppressUntil 挡住，由 compositionend 的
+  //     forceCheck 兜底。pending 期间只有普通 paragraph，不存在空 dt/dd
+  //     承载 composition，从根本上规避 readDOMChange 错位。
+  const deflist = convertPendingDefinitionList(newState.tr, newState.doc);
+  if (deflist) return deflist;
+
+  // 1.8 pending footnote → footnoteBlock：段落先保留 `[^label]: ` 字面前缀，
+  //     内容直接在段落里打（IME 安全），前缀后有内容且输入稳定时整体转换。
+  const footnote = convertPendingFootnote(newState.tr, newState.doc);
+  if (footnote) return footnote;
+
+  // 1.9 pending abbreviation → abbreviationBlock：同 1.8，`*[标签]: ` 前缀后
+  //     有内容即整体转换；IME 期间被 composing / suppressUntil 挡住。
+  const abbreviation = convertPendingAbbreviation(newState.tr, newState.doc);
+  if (abbreviation) return abbreviation;
+
+  // 2. pending heading → 真正 heading：仅在 settle 之后（forceCheck）转换，
+  //    避免连续输入时频繁转换、以及空 heading 上的 IME 错位。
+  if (pluginState?.forceCheck) {
+    const heading = convertPendingHeading(
+      newState.tr,
+      newState.doc,
+      newState.schema.nodes.heading,
+    );
+    if (heading) return heading;
+  }
+
+  // 3. 行内标记：非 composition 文档变更即转换（即时），forceCheck 收尾兜底。
+  const marks = convertPendingInlineMarks(newState.tr, newState);
+  if (marks) return marks;
+
+  // 4. 链接直输 [文字](url)：带 href attr，单独处理（同一兜底路径，覆盖 IME）。
+  const link = convertPendingLink(newState.tr, newState);
+  if (link) return link;
+
+  // 5. 缩写引用实时 mark 化：解析链路只在打开/粘贴时包 abbr mark，打字期间
+  //    不生效，用户会以为引用没生效。这里在「非 composition 的文档变更」
+  //    以及 compositionend 的 forceCheck 收尾时，按当前定义把正文整词补上 /
+  //    摘掉 abbr mark（与解析链路共用 findAbbrSpans 的边界规则）。
+  if (newState.schema.marks.abbr) {
+    const abbr = applyAbbrMarks(transactions, oldState, newState, newState.schema.marks.abbr);
+    if (abbr) return abbr;
+  }
+
+  return null;
 }
 
 function setMarkdownInputState(view: EditorView, state: Partial<MarkdownInputState>) {
@@ -522,30 +601,33 @@ function matchCodeFence(text: string, bare: boolean) {
   return match;
 }
 
+/**
+ * 找顶层段落里的 pending 代码围栏。
+ *
+ * 只认顶层段落：嵌套在列表项 / 表格单元里的围栏是已解析正文，改写它会破坏
+ * 内容（围栏前缀会被删掉）。
+ */
 function findPendingCodeFence(doc: PMNode): PendingCodeFence | null {
   if (!doc.type.schema.nodes.codeBlock) return null;
 
-  let pending: PendingCodeFence | null = null;
-  doc.descendants((node, pos) => {
-    if (pending || node.type.name !== 'paragraph') return true;
+  for (const { node, pos } of topLevelParagraphs(doc)) {
     const match = matchCodeFence(node.textContent, false);
-    if (!match) return false;
+    if (!match) continue;
 
     // 围栏与语言必须是刚输入的纯文本，不能带 mark（避免误伤行内代码等）。
-    if (node.childCount !== 1 || !node.firstChild?.isText) return false;
+    if (node.childCount !== 1 || !node.firstChild?.isText) continue;
 
     // ```mermaid 由专门的 input rule 处理。
-    if (match[3]?.toLowerCase() === 'mermaid') return false;
+    if (match[3]?.toLowerCase() === 'mermaid') continue;
 
-    pending = {
+    return {
       paragraphPos: pos,
       prefixLength: match[0].length,
       language: match[3] || null,
       deletePrefix: true,
     };
-    return false;
-  });
-  return pending;
+  }
+  return null;
 }
 
 /** 删除残留的围栏文本（如有），再把该段落切成 codeBlock。 */
@@ -592,41 +674,43 @@ export function convertCodeFenceOnEnter(tr: Transaction, state: EditorState): Tr
 
 function buildPendingCodeFenceDecorations(doc: PMNode): Decoration[] {
   const decorations: Decoration[] = [];
-  doc.descendants((node, pos) => {
-    if (node.type.name !== 'paragraph') return true;
+  for (const { node, pos } of topLevelParagraphs(doc)) {
     const match = matchCodeFence(node.textContent, false);
-    if (!match) return false;
+    if (!match) continue;
     decorations.push(
       Decoration.inline(pos + 1, pos + 1 + match[0].length, {
         class: 'mk-pending-code-fence-prefix',
       }),
     );
-    return false;
-  });
+    break;
+  }
   return decorations;
 }
 
 // ── 标题（pending heading）转换 ────────────────────────────────
 
+/**
+ * 找顶层段落里的 pending 标题。
+ *
+ * 只认顶层段落 + 字面前缀：嵌套段落早已被解析器处理过（真 heading），改写它们
+ * 等于破坏正文；目录里的 `[# 标题](#a)` 以「# 」开头只是链接文本的巧合。
+ */
 function findPendingHeading(doc: PMNode): PendingHeading | null {
-  let pending: PendingHeading | null = null;
-
-  doc.descendants((node, pos) => {
-    if (pending || node.type.name !== 'paragraph') return false;
-
+  for (const { node, pos } of topLevelParagraphs(doc)) {
     const match = /^(#{1,6})\s\S/.exec(node.textContent);
-    if (!match) return false;
+    if (!match) continue;
 
-    pending = {
+    // 前缀必须是字面文本，而不是链接文本。
+    if (!startsWithLiteralPrefix(node, `${match[1]} `)) continue;
+
+    return {
       level: match[1].length,
       paragraphPos: pos,
       prefixLength: match[1].length + 1,
     };
+  }
 
-    return false;
-  });
-
-  return pending;
+  return null;
 }
 
 /**
@@ -636,24 +720,24 @@ function findPendingHeading(doc: PMNode): PendingHeading | null {
 export function revertEmptyHeading(tr: Transaction, doc: PMNode): Transaction | null {
   let result: Transaction | null = null;
 
-  doc.descendants((node, pos) => {
-    if (result) return false;
-    if (node.type.name !== 'heading') return true;
-    if (node.content.size > 0) return true;
+  // 只看顶层块：正文里本来就有空标题时，打开文档不应把它改写掉。
+  for (const { node, pos } of topLevelBlocks(doc)) {
+    if (node.type.name !== 'heading') continue;
+    if (node.content.size > 0) continue;
 
     const level = node.attrs.level as number;
-    if (!HEADING_LEVELS.includes(level as (typeof HEADING_LEVELS)[number])) return true;
+    if (!HEADING_LEVELS.includes(level as (typeof HEADING_LEVELS)[number])) continue;
 
     const prefix = '#'.repeat(level) + ' ';
     const paragraphType = doc.type.schema.nodes.paragraph;
-    if (!paragraphType) return true;
+    if (!paragraphType) continue;
 
     tr.setBlockType(pos, pos + node.nodeSize, paragraphType);
     tr.insertText(prefix, pos + 1);
 
     result = tr.docChanged ? tr : null;
-    return false;
-  });
+    break;
+  }
 
   return result;
 }
@@ -681,11 +765,9 @@ export function convertPendingHeading(
 function buildPendingHeadingDecorations(doc: PMNode): DecorationSet {
   const decorations: Decoration[] = [];
 
-  doc.descendants((node, pos) => {
-    if (node.type.name !== 'paragraph') return true;
-
+  for (const { node, pos } of topLevelParagraphs(doc)) {
     const match = /^(#{1,6})\s/.exec(node.textContent);
-    if (!match) return false;
+    if (!match) continue;
 
     const level = match[1].length;
     decorations.push(
@@ -700,8 +782,8 @@ function buildPendingHeadingDecorations(doc: PMNode): DecorationSet {
       }),
     );
 
-    return false;
-  });
+    break;
+  }
 
   return DecorationSet.create(doc, decorations);
 }
@@ -719,6 +801,8 @@ type PendingList = {
   kind: 'ordered' | 'bullet';
   start: number;
   marker: string;
+  /** 字面前缀本身（如 `1. ` / `- `），用于判定它是不是字面文本。 */
+  prefix: string;
   paragraphPos: number;
   prefixLength: number;
 };
@@ -731,28 +815,47 @@ function readPendingListPrefix(text: string): Omit<PendingList, 'paragraphPos'> 
       kind: 'ordered',
       start,
       marker: `${start}.`,
+      prefix: `${ordered[1]}. `,
       prefixLength: ordered[1].length + 2,
     };
   }
 
   const bullet = bulletListPrefixRegex.exec(text);
   if (bullet) {
-    return { kind: 'bullet', start: 1, marker: '•', prefixLength: 2 };
+    return {
+      kind: 'bullet',
+      start: 1,
+      marker: '•',
+      prefix: `${bullet[1]} `,
+      prefixLength: 2,
+    };
   }
 
   return null;
 }
 
+/**
+ * 找顶层段落里的 pending 列表前缀。
+ *
+ * 两条限制缺一不可：
+ *   1. 顶层段落——列表项 / 表格单元格里再包一层 listItem 是非法内容，
+ *      ProseMirror 会抛 `TransformError: Invalid content for node listItem`；
+ *   2. 字面前缀——目录里的 `[1. 标题](#ep1)` 段落的 textContent 以「1. 」
+ *      开头，但那只是链接文本，不是列表标记。
+ */
 function findPendingList(doc: PMNode): PendingList | null {
   let pending: PendingList | null = null;
 
-  doc.descendants((node, pos) => {
-    if (pending || node.type.name !== 'paragraph') return true;
+  for (const { node, pos } of topLevelParagraphs(doc)) {
     const prefix = readPendingListPrefix(node.textContent);
-    if (!prefix) return false;
+    if (!prefix) continue;
+
+    // 前缀必须是字面文本，而不是链接文本。
+    if (!startsWithLiteralPrefix(node, prefix.prefix)) continue;
+
     pending = { ...prefix, paragraphPos: pos };
-    return false;
-  });
+    break;
+  }
 
   return pending;
 }
@@ -793,11 +896,12 @@ export function convertPendingList(tr: Transaction, doc: PMNode): Transaction | 
 function buildPendingListDecorations(doc: PMNode): Decoration[] {
   const decorations: Decoration[] = [];
 
-  doc.descendants((node, pos) => {
-    if (node.type.name !== 'paragraph') return true;
-
+  for (const { node, pos } of topLevelParagraphs(doc)) {
     const prefix = readPendingListPrefix(node.textContent);
-    if (!prefix) return false;
+    if (!prefix) continue;
+
+    // 前缀必须是字面文本，而不是链接文本。
+    if (!startsWithLiteralPrefix(node, prefix.prefix)) continue;
 
     decorations.push(
       Decoration.node(pos, pos + node.nodeSize, {
@@ -811,8 +915,8 @@ function buildPendingListDecorations(doc: PMNode): Decoration[] {
       }),
     );
 
-    return false;
-  });
+    break;
+  }
 
   return decorations;
 }
@@ -830,17 +934,11 @@ type PendingDefinitionList = {
   prefixLength: number;
 };
 
-type TopLevelBlock = { node: PMNode; pos: number };
-
-/** 收集顶层块（定义列表/脚注是块级结构，只在顶层配对，避免误伤引用/表格内的文本）。
- *  doc.forEach 的 offset 即文档绝对位置（doc 首块在 0）。 */
-function topLevelBlocks(doc: PMNode): TopLevelBlock[] {
-  const blocks: TopLevelBlock[] = [];
-  doc.forEach((node, pos) => blocks.push({ node, pos }));
-  return blocks;
-}
-
-/** 找相邻的两个顶层 paragraph：前者为术语，后者以 `: ` 开头且前缀后有内容。 */
+/**
+ * 找相邻的两个顶层 paragraph：前者为术语，后者以 `: ` 开头且前缀后有内容。
+ *
+ * 只在顶层块之间配对（定义列表是块级结构，引用块 / 表格里的 `: ` 不是定义）。
+ */
 function findPendingDefinitionList(doc: PMNode): PendingDefinitionList | null {
   if (!doc.type.schema.nodes.definitionList) return null;
 
